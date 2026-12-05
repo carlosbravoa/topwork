@@ -103,8 +103,8 @@ What the PoC does:
 The framework has no way to give a virtio display a pixel density. `pixelsPerInch` exists only
 on `VZMacGraphicsDisplayConfiguration`, for macOS guests.
 
-The cloud-init delivery of the helper (`write_files` in `user-data`) has not run yet: the
-test instance got the helper by hand. A fresh instance is needed to check it.
+The `default` instance got the helper by hand. Its delivery through cloud-init was checked
+later on a second instance; see "Fresh-instance check".
 
 ## Milestone 3: host integration
 
@@ -137,8 +137,8 @@ milestone 1.
 **Not verified yet**
 
 - That the recorded audio is intelligible. Only "not silent" was checked.
-- The audio rule and the microphone prompt on a fresh instance. The test guest got the rule by
-  hand, and `user-data` now installs it.
+- Recording on a fresh instance. The rule's delivery is checked (see "Fresh-instance check"),
+  an actual recording there is not.
 - Playback after the switch to the "Pro Audio" profile was checked from the guest side only
   (stream RUNNING, no errors), not by ear.
 
@@ -164,6 +164,39 @@ It works in the default Wayland session. `spice-vdagent` is an X11 client, so it
 Xwayland, which GNOME starts for it at login; Mutter bridges the X11 and Wayland selections.
 The agent logs "No SPICE display found for connector Virtual-1", which is harmless here: only
 its clipboard function is used.
+
+## Shutdown is not always graceful
+
+"Shut Down Guest" calls `requestStop`, which presses the guest's virtual power button. Two
+results so far with a user logged in to GNOME:
+
+- Powered off in 4 s (milestone 2).
+- Did not power off within the 30 s timeout, after Carlos had used Text Editor for the
+  copy and paste test. The app then called `stop`, and 8 s later the delegate reported
+  "Internal Virtualization error. The virtual machine stopped unexpectedly."
+
+The likely cause of the second case is GNOME holding the power-off for an app with unsaved
+work, but that was not confirmed. A forced stop is a power cut for the guest. The `default`
+instance booted cleanly afterwards (3.1 s, `systemctl is-system-running` says `running`, no
+ext4 errors in the kernel log).
+
+## Fresh-instance check
+
+A second instance, `fresh`, was created from the committed code to prove that cloud-init
+delivers the guest fixes that the `default` instance had received by hand.
+
+| Check | Result |
+| --- | --- |
+| VM start to reboot after the desktop install | 5 min 17 s (9 min on the first instance; the difference is download speed, not measured further) |
+| Boot after the install | 3.2 s |
+| `systemd-networkd-wait-online` | disabled |
+| Scale helper | installed, running in the greeter, login screen drawn at 200% on a 2560x1600 mode |
+| Audio rule | installed; the greeter session has a VirtIO sink and a VirtIO source |
+| `/mnt/host` | mounted (virtiofs) |
+| cloud-init | `status: done`; the only errors in its log are tmpfiles warnings about users that packages create later |
+
+Not checked on `fresh`: logging in, and the scale helper inside a user session.
+`gnome-initial-setup` is removed but its configuration files remain (`rc` state).
 
 ## Findings
 

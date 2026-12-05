@@ -5,7 +5,8 @@ shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 
 It runs standalone, next to Multipass, and does not touch `multipassd`. The spec is in
 [Docs](Docs/Spec%20Multipass%20desktop%20window%20on%20macOS%20(PoC).md); findings are in
-[NOTES.md](NOTES.md).
+[NOTES.md](NOTES.md), and the path to a `multipassd` integration is in the
+[integration note](Docs/Integration%20note.md).
 
 ## Requirements
 

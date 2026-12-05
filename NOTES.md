@@ -270,6 +270,11 @@ uses `VZNATNetworkDeviceAttachment` (192.168.64.x). The guest does not care.
   descriptors to the helper, or the instance storage moves somewhere the user can read.
 - The copy and the original must never run at once with the same MAC on the same network.
 
+## Milestone 6: integration note
+
+See [Docs/Integration note.md](Docs/Integration%20note.md). It is a design note. The only new
+test behind it is the private-queue experiment listed under the open questions.
+
 ## Shutdown is not always graceful
 
 "Shut Down Guest" calls `requestStop`, which presses the guest's virtual power button. Two
@@ -339,6 +344,6 @@ mode 0600). Acceptable for a PoC only.
 | Clipboard under GNOME Wayland or only Xorg? | Works under Wayland, through Xwayland. See milestone 3 |
 | Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. No search was made yet for an API on macOS 27 that adds acceleration for Linux guests |
 | Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
-| Does `VZVirtualMachineView` need the VM on the main queue? | The PoC uses the main queue. A private queue is not tested yet |
+| Does `VZVirtualMachineView` need the VM on the main queue? | No. In a one-off experiment (not in the repo) the VM was created with `VZVirtualMachine(configuration:queue:)` on a private queue and started from it; the view, attached on the main thread, showed the console of the copied Multipass instance. Input and resize were not tried that way. The PoC itself uses the main queue |
 | Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |
 | Does Ubuntu 26.04 behave the same? | Not tested. Set `"release"` in `config.json` to try |

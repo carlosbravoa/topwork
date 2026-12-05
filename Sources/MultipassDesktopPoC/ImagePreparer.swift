@@ -1,0 +1,268 @@
+import CryptoKit
+import Foundation
+
+/// Creates the instance's disk and cloud-init seed ISO if they do not exist yet.
+struct ImagePreparer {
+    let instance: Instance
+    /// Called with a short status line, from any thread.
+    let status: (String) -> Void
+
+    private var fm: FileManager { .default }
+
+    private var cacheDirectory: URL {
+        fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MultipassDesktopPoC", isDirectory: true)
+    }
+
+    func prepare() async throws {
+        let hdiutil = try Tools.find("hdiutil", hint: "It ships with macOS at /usr/bin/hdiutil.")
+
+        if !fm.fileExists(atPath: instance.diskURL.path) {
+            let qemuImg = try Tools.find("qemu-img", hint: "Install it with: brew install qemu")
+            let image = try await cachedCloudImage()
+            try createDisk(from: image, qemuImg: qemuImg)
+        }
+        if !fm.fileExists(atPath: instance.seedISOURL.path) {
+            try createSeedISO(hdiutil: hdiutil)
+        }
+    }
+
+    // MARK: Cloud image
+
+    private func cachedCloudImage() async throws -> URL {
+        let release = instance.settings.release
+        let fileName = "\(release)-server-cloudimg-arm64.img"
+        let base = URL(string: "https://cloud-images.ubuntu.com/\(release)/current/")!
+        let cached = cacheDirectory.appendingPathComponent(fileName)
+        if fm.fileExists(atPath: cached.path) {
+            log("Using cached cloud image \(cached.path)")
+            return cached
+        }
+        try fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+
+        status("Downloading Ubuntu \(release) arm64 cloud image…")
+        let downloaded = try await Downloader().download(base.appendingPathComponent(fileName)) {
+            fraction in
+            status("Downloading Ubuntu \(release) arm64 cloud image… \(Int(fraction * 100))%")
+        }
+        defer { try? fm.removeItem(at: downloaded) }
+
+        status("Verifying the image checksum…")
+        let (sums, _) = try await URLSession.shared.data(
+            from: base.appendingPathComponent("SHA256SUMS"))
+        let expected = String(decoding: sums, as: UTF8.self)
+            .split(separator: "\n")
+            .first { $0.hasSuffix(fileName) }?
+            .split(separator: " ").first.map(String.init)
+        guard let expected else {
+            throw PoCError("SHA256SUMS at \(base) has no entry for \(fileName)")
+        }
+        let actual = try sha256(of: downloaded)
+        guard actual == expected else {
+            throw PoCError("Checksum mismatch for \(fileName): expected \(expected), got \(actual)")
+        }
+        try fm.moveItem(at: downloaded, to: cached)
+        return cached
+    }
+
+    private func sha256(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: Disk
+
+    private func createDisk(from image: URL, qemuImg: String) throws {
+        status("Converting the image to raw…")
+        let partial = instance.diskURL.appendingPathExtension("partial")
+        try? fm.removeItem(at: partial)
+        try Tools.run(qemuImg, ["convert", "-O", "raw", image.path, partial.path])
+
+        // Growing a raw image is a truncate. The file stays sparse on APFS, and cloud-init's
+        // growpart extends the root partition on first boot (same approach as Multipass).
+        let size = UInt64(instance.settings.diskGiB) << 30
+        let handle = try FileHandle(forWritingTo: partial)
+        let current = try handle.seekToEnd()
+        if size > current {
+            try handle.truncate(atOffset: size)
+        }
+        try handle.close()
+        try fm.moveItem(at: partial, to: instance.diskURL)
+        log("Created \(instance.diskURL.path) (\(instance.settings.diskGiB) GiB, sparse)")
+    }
+
+    // MARK: Seed ISO
+
+    private func createSeedISO(hdiutil: String) throws {
+        status("Building the cloud-init seed ISO…")
+        guard
+            let template = Bundle.main.resourceURL?
+                .appendingPathComponent("guest/user-data.yaml"),
+            var userData = try? String(contentsOf: template, encoding: .utf8)
+        else {
+            throw PoCError("guest/user-data.yaml is missing from the app bundle. Run `make build`.")
+        }
+
+        let keys = hostSSHKeys()
+        if keys.isEmpty {
+            log("Warning: no SSH public key in ~/.ssh, the guest will have no SSH access")
+        }
+        userData = userData
+            .replacingOccurrences(of: "@@HOSTNAME@@", with: hostName)
+            .replacingOccurrences(of: "@@PASSWORD@@", with: try guestPassword())
+            .replacingOccurrences(
+                of: "@@SSH_KEYS@@", with: keys.map { "\"\($0)\"" }.joined(separator: ", "))
+
+        let staging = fm.temporaryDirectory
+            .appendingPathComponent("cidata-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+
+        try userData.write(
+            to: staging.appendingPathComponent("user-data"), atomically: true, encoding: .utf8)
+        try "instance-id: \(hostName)-\(UUID().uuidString.lowercased())\nlocal-hostname: \(hostName)\n"
+            .write(to: staging.appendingPathComponent("meta-data"), atomically: true, encoding: .utf8)
+
+        // cloud-init's NoCloud source looks for a volume labelled "cidata".
+        try Tools.run(
+            hdiutil,
+            [
+                "makehybrid", "-iso", "-joliet", "-default-volume-name", "cidata",
+                "-o", instance.seedISOURL.path, staging.path,
+            ])
+        // The ISO holds the guest password in clear text.
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: instance.seedISOURL.path)
+    }
+
+    private var hostName: String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+        let cleaned = String(instance.name.lowercased().map { allowed.contains($0) ? $0 : "-" })
+        return "desktop-\(cleaned)"
+    }
+
+    private func hostSSHKeys() -> [String] {
+        let ssh = fm.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
+        return ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"].compactMap { name in
+            (try? String(contentsOf: ssh.appendingPathComponent(name), encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty && !$0.contains("\"") }
+    }
+
+    /// The password for the `ubuntu` user, generated once and kept in a 0600 file.
+    private func guestPassword() throws -> String {
+        if let existing = try? String(contentsOf: instance.passwordURL, encoding: .utf8) {
+            let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let alphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        var generator = SystemRandomNumberGenerator()
+        let password = String((0..<12).map { _ in alphabet.randomElement(using: &generator)! })
+        fm.createFile(
+            atPath: instance.passwordURL.path,
+            contents: Data((password + "\n").utf8),
+            attributes: [.posixPermissions: 0o600])
+        return password
+    }
+}
+
+// MARK: - Helpers
+
+enum Tools {
+    /// Finds an executable in PATH or the usual Homebrew and system locations.
+    static func find(_ name: String, hint: String) throws -> String {
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let directories =
+            path.split(separator: ":").map(String.init)
+            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        for directory in directories {
+            let candidate = "\(directory)/\(name)"
+            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        throw PoCError("Required tool '\(name)' was not found. \(hint)")
+    }
+
+    @discardableResult
+    static func run(_ executable: String, _ arguments: [String]) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        guard process.terminationStatus == 0 else {
+            let name = (executable as NSString).lastPathComponent
+            throw PoCError(
+                "\(name) \(arguments.first ?? "") failed (exit \(process.terminationStatus)): \(text)")
+        }
+        return text
+    }
+}
+
+/// Downloads a file to a temporary location, reporting progress as a 0...1 fraction.
+private final class Downloader: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var progress: ((Double) -> Void)?
+    private var lastPercent = -1
+
+    func download(_ url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
+        self.progress = progress
+        let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            session.downloadTask(with: url).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData: Int64,
+        totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
+    ) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        let percent = Int(fraction * 100)
+        if percent != lastPercent {
+            lastPercent = percent
+            progress?(fraction)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
+            finish(.failure(PoCError(
+                "Download of \(downloadTask.originalRequest?.url?.absoluteString ?? "image") "
+                    + "failed with HTTP \(http.statusCode)")))
+            return
+        }
+        // The file at `location` is deleted when this method returns, so move it first.
+        let kept = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cloudimg-\(UUID().uuidString).img")
+        do {
+            try FileManager.default.moveItem(at: location, to: kept)
+            finish(.success(kept))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+}

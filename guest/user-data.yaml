@@ -1,0 +1,40 @@
+#cloud-config
+# Template. The app replaces @@HOSTNAME@@, @@PASSWORD@@ and @@SSH_KEYS@@ when it builds the seed ISO.
+hostname: @@HOSTNAME@@
+
+users:
+  - name: ubuntu
+    gecos: Ubuntu
+    shell: /bin/bash
+    groups: [adm, audio, cdrom, dialout, dip, plugdev, sudo, video]
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: false
+    ssh_authorized_keys: [@@SSH_KEYS@@]
+
+chpasswd:
+  expire: false
+  users:
+    - name: ubuntu
+      password: "@@PASSWORD@@"
+      type: text
+
+ssh_pwauth: false
+
+package_update: true
+packages:
+  - ubuntu-desktop-minimal
+  - spice-vdagent
+  # The cloud image ships the trimmed "virtual" kernel flavour. The generic one adds
+  # linux-modules-extra (sound and other drivers the desktop needs).
+  - linux-image-generic
+
+runcmd:
+  - mkdir -p /mnt/host
+  - grep -q '^hostshare ' /etc/fstab || echo 'hostshare /mnt/host virtiofs rw,nofail 0 0' >> /etc/fstab
+  - apt-get remove -y gnome-initial-setup || true
+  - systemctl set-default graphical.target
+
+power_state:
+  mode: reboot
+  message: Desktop install finished, rebooting into the graphical target
+  condition: true

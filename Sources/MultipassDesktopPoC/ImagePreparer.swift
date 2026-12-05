@@ -17,6 +17,14 @@ struct ImagePreparer {
     func prepare() async throws {
         let hdiutil = try Tools.find("hdiutil", hint: "It ships with macOS at /usr/bin/hdiutil.")
 
+        // A disk or seed named in the config file comes from elsewhere. Never create those here.
+        if instance.settings.diskPath != nil, !fm.fileExists(atPath: instance.diskURL.path) {
+            throw PoCError("The disk in config.json does not exist: \(instance.diskURL.path)")
+        }
+        if instance.settings.seedPath != nil, !fm.fileExists(atPath: instance.seedISOURL.path) {
+            throw PoCError("The seed ISO in config.json does not exist: \(instance.seedISOURL.path)")
+        }
+
         if !fm.fileExists(atPath: instance.diskURL.path) {
             let qemuImg = try Tools.find("qemu-img", hint: "Install it with: brew install qemu")
             let image = try await cachedCloudImage()

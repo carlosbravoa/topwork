@@ -21,6 +21,9 @@ struct InstanceSettings: Codable {
     var release = "noble"
     /// Raw disk image. Defaults to `disk.raw` in the instance directory.
     var diskPath: String?
+    /// cloud-init ISO. Defaults to `seed.iso` in the instance directory, built on first run.
+    /// Set this, with `diskPath`, to boot a disk that was provisioned elsewhere.
+    var seedPath: String?
     /// Host folders exposed to the guest under the `hostshare` virtiofs tag.
     /// Defaults to `share/` in the instance directory.
     var sharedFolders: [String] = []
@@ -40,6 +43,7 @@ struct InstanceSettings: Codable {
         diskGiB = try c.decodeIfPresent(Int.self, forKey: .diskGiB) ?? diskGiB
         release = try c.decodeIfPresent(String.self, forKey: .release) ?? release
         diskPath = try c.decodeIfPresent(String.self, forKey: .diskPath)
+        seedPath = try c.decodeIfPresent(String.self, forKey: .seedPath)
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
@@ -54,14 +58,22 @@ struct Instance {
 
     var configURL: URL { directory.appendingPathComponent("config.json") }
     var efiVariableStoreURL: URL { directory.appendingPathComponent("efivars") }
-    var seedISOURL: URL { directory.appendingPathComponent("seed.iso") }
+    var seedISOURL: URL {
+        if let path = settings.seedPath { return resolve(path) }
+        return directory.appendingPathComponent("seed.iso")
+    }
+
+    /// Paths in the config file may start with `~` or be relative to the instance directory.
+    private func resolve(_ path: String) -> URL {
+        let expanded = (path as NSString).expandingTildeInPath
+        return expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded) : directory.appendingPathComponent(expanded)
+    }
     var machineIdentifierURL: URL { directory.appendingPathComponent("machine-id") }
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
 
     var diskURL: URL {
-        if let path = settings.diskPath {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        }
+        if let path = settings.diskPath { return resolve(path) }
         return directory.appendingPathComponent("disk.raw")
     }
 

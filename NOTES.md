@@ -202,6 +202,74 @@ Same host, `default` instance.
 - This channel is the natural way to send the display scale to the guest at run time, instead
   of the fixed `/etc/multipass-desktop/scale` file from milestone 2.
 
+## Milestone 5: Multipass instance
+
+Same host. Multipass 1.17.2 with `local.driver=applevz`. Source instance: `poc-src`, Ubuntu
+24.04, 2 CPUs, 2 GB, 15 GB disk, created with `multipass launch` and then stopped.
+
+**Works**
+
+- A copy of the stopped instance boots in the app. The window shows the text console
+  (`Ubuntu 24.04.5 LTS poc-src tty1`) at 1280x800.
+- It is the same system: the copy's SSH host key equals the one read from the original with
+  `multipass exec`, and it takes the host name `poc-src` on the network.
+- Network works: DHCP lease from the NAT network, ping answered, SSH port open.
+- Shut Down Guest stopped it in under a second.
+- The original is intact: Multipass started and stopped it again after the copy was made, and
+  the marker file written before the copy is there.
+
+**Not verified yet**
+
+- Logging in. The instance has no password, and Multipass's SSH private key is root-only, so
+  there is no credential to use. Keyboard input in the console is therefore not checked either.
+- A graphical session. The stock image has no desktop.
+
+**Where Multipass stores an instance**
+
+`/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`
+
+The path comes from the source (`AppDataLocation` of the root daemon, backend directory
+`applevz`, then `vault/instances`). `/var/root` is mode 0750 root:wheel, so a normal user
+cannot even list it. Reading needs root.
+
+| File | Content |
+| --- | --- |
+| `ubuntu-24.04-server-cloudimg-arm64.asif` | The disk. ASIF (Apple sparse image, magic `shdw`), 15 GB virtual, 3.5 GB on disk |
+| `cloud-init-config.iso` | NoCloud seed, 54 KB: `meta-data`, `network-config`, `vendor-data`, and an empty `user-data` |
+| `efivars` | EFI variable store, 128 KB. Multipass recreates it at every start |
+
+The instance's CPU count, memory, disk size and MAC address are not in that directory. They are
+in the daemon's database, `multipassd-vm-instances.json`, also under `/var/root`.
+
+**What had to change**
+
+1. Access. The copy has to be made as root. `scripts/copy-multipass-instance.sh`, run with
+   `sudo`, refuses unless the instance is stopped, clones the directory (APFS clone, no extra
+   space) and hands the copy to the user. This is the one step the app cannot do itself.
+2. Disk format. Nothing. `VZDiskImageStorageDeviceAttachment` opens ASIF directly on this
+   macOS, so no conversion to raw was needed.
+3. The app. It always prepared its own disk and seed. Two settings were added, `diskPath`
+   (already there) and `seedPath`, and with them the app neither downloads nor provisions.
+4. MAC address. Multipass's `network-config` matches the interface by MAC
+   (`match: macaddress`), so the copy needs the original's address, taken from the daemon's
+   database. With a random one the guest would have no network.
+5. Seed ISO. The copy boots with Multipass's own ISO, so cloud-init sees the same
+   `instance-id` and does not provision again.
+6. Display. `"retina": false`, because a stock instance has no scale helper.
+7. EFI variables. A new store was created, as Multipass itself does at each start.
+
+Network attachment differs: Multipass uses its own vmnet network (192.168.252.x here), the app
+uses `VZNATNetworkDeviceAttachment` (192.168.64.x). The guest does not care.
+
+**Consequences for the integration (milestone 6)**
+
+- A stock instance already has what the display needs: the `virtio_gpu` driver is in the cloud
+  image kernel, and the console appears with no guest change. Input devices, sound and the rest
+  are only added by the host configuration.
+- The user-session app cannot open the files where they are. Either the daemon passes file
+  descriptors to the helper, or the instance storage moves somewhere the user can read.
+- The copy and the original must never run at once with the same MAC on the same network.
+
 ## Shutdown is not always graceful
 
 "Shut Down Guest" calls `requestStop`, which presses the guest's virtual power button. Two
@@ -272,5 +340,5 @@ mode 0600). Acceptable for a PoC only.
 | Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. No search was made yet for an API on macOS 27 that adds acceleration for Linux guests |
 | Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
 | Does `VZVirtualMachineView` need the VM on the main queue? | The PoC uses the main queue. A private queue is not tested yet |
-| Disk format and location of the `applevz` driver | Format: ASIF on macOS 26+, raw before (from the source). Location and permissions: milestone 5 |
+| Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |
 | Does Ubuntu 26.04 behave the same? | Not tested. Set `"release"` in `config.json` to try |

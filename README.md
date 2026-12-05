@@ -42,6 +42,32 @@ A guest agent connects to the app over vsock as soon as the guest boots. The app
 each connection and logs `Guest channel: received pong`. "Virtual Machine > Ping Guest Agent"
 sends another ping.
 
+## Booting a copy of a Multipass instance
+
+Multipass keeps its instances under `/var/root`, so the copy needs `sudo`. The instance must be
+stopped; the original files are only read.
+
+```sh
+multipass stop my-instance
+sudo scripts/copy-multipass-instance.sh my-instance      # creates the PoC instance mp-my-instance
+```
+
+Then write `~/Library/Application Support/MultipassDesktopPoC/mp-my-instance/config.json`.
+Take the sizes and `mac_addr` from `multipass/multipassd-vm-instances.json` in that directory:
+
+```json
+{
+  "cpus": 2,
+  "memoryMiB": 2048,
+  "diskPath": "multipass/ubuntu-24.04-server-cloudimg-arm64.asif",
+  "seedPath": "multipass/cloud-init-config.iso",
+  "macAddress": "52:54:00:xx:xx:xx",
+  "retina": false
+}
+```
+
+and run `make run INSTANCE=mp-my-instance`. Do not run the copy and the original at once.
+
 ## Instance state
 
 Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<instance>/`:
@@ -65,6 +91,7 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
   "diskGiB": 40,
   "release": "noble",
   "diskPath": "/path/to/disk.raw",
+  "seedPath": "/path/to/cloud-init.iso",
   "sharedFolders": ["~/Projects"],
   "retina": true,
   "macAddress": "generated on first run"

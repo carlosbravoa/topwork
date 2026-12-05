@@ -38,6 +38,10 @@ directory, in the file `guest-password`.
 Closing the window, quitting the app or pressing Ctrl-C in the terminal asks the guest to shut
 down, and stops it by force after 30 seconds.
 
+A guest agent connects to the app over vsock as soon as the guest boots. The app pings it on
+each connection and logs `Guest channel: received pong`. "Virtual Machine > Ping Guest Agent"
+sends another ping.
+
 ## Instance state
 
 Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<instance>/`:
@@ -83,8 +87,11 @@ instance directory.
 | `Sources/MultipassDesktopPoC/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
 | `Sources/MultipassDesktopPoC/ImagePreparer.swift` | Image download, raw conversion, seed ISO |
 | `Sources/MultipassDesktopPoC/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
+| `Sources/MultipassDesktopPoC/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
 | `Sources/MultipassDesktopPoC/main.swift` | App delegate and menu |
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
+| `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
+| `guest/51-multipass-desktop-audio.lua` | WirePlumber rule that exposes the microphone |
 | `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh` |
 | `Resources/` | `Info.plist` and the `com.apple.security.virtualization` entitlement |

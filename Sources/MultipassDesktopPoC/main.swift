@@ -79,6 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         machine.addItem(.separator())
         machine.addItem(withTitle: "Shut Down Guest", action: #selector(shutDown(_:)), keyEquivalent: "")
         machine.addItem(withTitle: "Force Stop", action: #selector(forceStop(_:)), keyEquivalent: "")
+        machine.addItem(.separator())
+        machine.addItem(withTitle: "Ping Guest Agent", action: #selector(pingGuest(_:)), keyEquivalent: "")
         main.addItem(submenu: machine, title: "Virtual Machine")
 
         let view = NSMenu(title: "View")
@@ -98,6 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return vmWindow.canTogglePause
         case #selector(shutDown(_:)), #selector(forceStop(_:)):
             return vmWindow.isRunning
+        case #selector(pingGuest(_:)):
+            return vmWindow.guestChannel.isConnected
         default:
             return true
         }
@@ -106,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func togglePause(_ sender: Any?) { vmWindow.togglePause() }
     @objc private func shutDown(_ sender: Any?) { vmWindow.requestShutdown() }
     @objc private func forceStop(_ sender: Any?) { vmWindow.forceStop() }
+    @objc private func pingGuest(_ sender: Any?) { vmWindow.guestChannel.ping() }
 }
 
 extension NSMenu {

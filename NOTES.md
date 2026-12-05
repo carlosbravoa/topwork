@@ -165,6 +165,43 @@ Xwayland, which GNOME starts for it at login; Mutter bridges the X11 and Wayland
 The agent logs "No SPICE display found for connector Virtual-1", which is harmless here: only
 its clipboard function is used.
 
+## Milestone 4: guest channel
+
+Same host, `default` instance.
+
+**Works**
+
+- The host app listens on vsock port 5000 (`GuestChannel`, `VZVirtioSocketListener`). The guest
+  agent (`guest/multipass-desktop-agent.py`, a systemd service) connects to it.
+- On each connection the host sends `ping` and logs the `pong`:
+  `Guest channel: received pong (0.4 ms)`. Three round trips measured: 0.4, 7.5 and 0.4 ms.
+- The agent connected 3 s after VM start, before the login screen.
+- "Virtual Machine > Ping Guest Agent" sends a ping on demand.
+- Reconnect. After `systemctl restart multipass-desktop-agent` the host logged the disconnect
+  and the new connection within the same second.
+- The agent runs unprivileged (`DynamicUser=yes`), limited to the vsock and Unix socket
+  families.
+
+**Not verified yet**
+
+- Delivery of the agent through cloud-init on a fresh instance. The `default` guest got it by
+  hand. The rendered `user-data` passes `cloud-init schema`.
+- Behaviour across pause and resume of the VM.
+
+**Design notes**
+
+- The host listens and the guest connects. The agent can then start, stop and restart without
+  the host polling, and the host needs no guest address. The agent retries every 2 s until the
+  host is there.
+- The protocol is one line of text per message. `ping` and `pong` are the only ones.
+- The listener is set up after `start` succeeds, on the main queue, which is the VM's queue.
+  `VZVirtioSocketDevice` only exists on the running VM (`vm.socketDevices`), not on the
+  configuration.
+- No authentication. Any process in the guest can connect to the port. A real agent protocol
+  needs to decide whether that matters, since the host must not trust what the guest sends.
+- This channel is the natural way to send the display scale to the guest at run time, instead
+  of the fixed `/etc/multipass-desktop/scale` file from milestone 2.
+
 ## Shutdown is not always graceful
 
 "Shut Down Guest" calls `requestStop`, which presses the guest's virtual power button. Two

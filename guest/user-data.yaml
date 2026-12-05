@@ -45,6 +45,14 @@ write_files:
   - path: /etc/wireplumber/main.lua.d/51-multipass-desktop-audio.lua
     encoding: b64
     content: @@AUDIO_RULE_B64@@
+  # Guest agent stub: answers the host's ping over vsock.
+  - path: /usr/local/bin/multipass-desktop-agent
+    permissions: "0755"
+    encoding: b64
+    content: @@AGENT_B64@@
+  - path: /etc/systemd/system/multipass-desktop-agent.service
+    encoding: b64
+    content: @@AGENT_UNIT_B64@@
   - path: /etc/multipass-desktop/scale
     content: "@@DISPLAY_SCALE@@\n"
 
@@ -56,6 +64,8 @@ runcmd:
   - systemctl disable systemd-networkd-wait-online.service
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
+  - systemctl daemon-reload
+  - systemctl enable --now multipass-desktop-agent.service
 
 power_state:
   mode: reboot

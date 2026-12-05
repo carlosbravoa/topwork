@@ -116,6 +116,8 @@ struct ImagePreparer {
                 of: "@@SCALE_HELPER_B64@@", with: try base64("multipass-desktop-scale.py"))
             .replacingOccurrences(
                 of: "@@SCALE_AUTOSTART_B64@@", with: try base64("multipass-desktop-scale.desktop"))
+            .replacingOccurrences(
+                of: "@@AUDIO_RULE_B64@@", with: try base64("51-multipass-desktop-audio.lua"))
 
         let staging = fm.temporaryDirectory
             .appendingPathComponent("cidata-\(UUID().uuidString)", isDirectory: true)

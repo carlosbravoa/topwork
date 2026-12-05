@@ -106,6 +106,65 @@ on `VZMacGraphicsDisplayConfiguration`, for macOS guests.
 The cloud-init delivery of the helper (`write_files` in `user-data`) has not run yet: the
 test instance got the helper by hand. A fresh instance is needed to check it.
 
+## Milestone 3: host integration
+
+Same host and guest. No app code changed for this milestone: the devices were configured in
+milestone 1.
+
+**Works**
+
+- Shared folder. `/mnt/host` is the host's `share/` directory, mounted read-write from fstab.
+  Create, append, rename and delete work from both sides. Files made in the guest belong to
+  the host user on the host, and everything shows as `ubuntu` (uid 1000) in the guest.
+  256 MB test file: 2.1 GB/s write, 3.8 GB/s read (`dd`, one run, read likely cached).
+- Clipboard, host to guest. Text copied on the host with `pbcopy` was read in the guest with
+  both `wl-paste` (Wayland) and `xclip` (X11), including non-ASCII text and two lines.
+- Clipboard, guest to host. Text set in the guest with `xclip`, and once with `wl-copy`, was
+  read on the host with `pbpaste`.
+- Audio output, guest side. The VirtIO sound card is the default PipeWire sink; `paplay`
+  finished without error and the sink went to RUNNING.
+- Audio output, host side. Carlos heard the guest's chime on the Mac, with the guest sink at
+  40% volume.
+
+- Copy and paste by hand, both directions (checked by Carlos): Ctrl+C in the guest then Cmd+V
+  on the Mac, and Cmd+C on the Mac then Ctrl+V in the guest. The `wl-copy` test tool was
+  unreliable over SSH (one of three attempts), because it only owns the clipboard when its
+  helper window gets focus; real apps do not have that problem.
+
+- Audio input, after two fixes (below). `pw-record` from the default source returned
+  non-silent data in four runs of 4 to 5 s.
+
+**Not verified yet**
+
+- That the recorded audio is intelligible. Only "not silent" was checked.
+- The audio rule and the microphone prompt on a fresh instance. The test guest got the rule by
+  hand, and `user-data` now installs it.
+- Playback after the switch to the "Pro Audio" profile was checked from the guest side only
+  (stream RUNNING, no errors), not by ear.
+
+**Audio input needed two things**
+
+1. The macOS microphone permission for the app. Until Carlos allowed the prompt, reads from the
+   capture device timed out and the kernel logged `virtio_snd: control message timeout`. The
+   prompt appears at the first capture, not at VM start.
+2. A WirePlumber rule. The card has playback on `hw:0,0` and capture on `hw:0,1`. PipeWire's
+   standard profiles only probe device 0, so the default profile had a sink and no source. Only
+   the "Pro Audio" profile exposes both. `guest/51-multipass-desktop-audio.lua` selects it.
+
+PipeWire logged a few `snd_pcm_avail after recover: Broken pipe` underruns on this card, and
+one recording attempt before a PipeWire restart returned nothing. PipeWire does not recognise
+Apple's hypervisor as a virtual machine (`systemd-detect-virt` says `apple`, PipeWire sets no
+`cpu.vm.name`), so it does not apply its own VM defaults (larger headroom). A rule setting
+those by hand was tried and did not take effect; it is not in the repo. Worth revisiting if
+audio crackles.
+
+**Clipboard under Wayland (open question)**
+
+It works in the default Wayland session. `spice-vdagent` is an X11 client, so it runs through
+Xwayland, which GNOME starts for it at login; Mutter bridges the X11 and Wayland selections.
+The agent logs "No SPICE display found for connector Virtual-1", which is harmless here: only
+its clipboard function is used.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to
@@ -139,7 +198,7 @@ mode 0600). Acceptable for a PoC only.
 
 | Question | Status |
 | --- | --- |
-| Clipboard under GNOME Wayland or only Xorg? | Milestone 3 |
+| Clipboard under GNOME Wayland or only Xorg? | Works under Wayland, through Xwayland. See milestone 3 |
 | Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. No search was made yet for an API on macOS 27 that adds acceleration for Linux guests |
 | Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
 | Does `VZVirtualMachineView` need the VM on the main queue? | The PoC uses the main queue. A private queue is not tested yet |

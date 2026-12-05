@@ -41,6 +41,10 @@ write_files:
   - path: /usr/share/gdm/greeter/autostart/multipass-desktop-scale.desktop
     encoding: b64
     content: @@SCALE_AUTOSTART_B64@@
+  # Makes the microphone visible to PipeWire. See the file for why.
+  - path: /etc/wireplumber/main.lua.d/51-multipass-desktop-audio.lua
+    encoding: b64
+    content: @@AUDIO_RULE_B64@@
   - path: /etc/multipass-desktop/scale
     content: "@@DISPLAY_SCALE@@\n"
 

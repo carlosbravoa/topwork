@@ -62,9 +62,15 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
   "release": "noble",
   "diskPath": "/path/to/disk.raw",
   "sharedFolders": ["~/Projects"],
+  "retina": true,
   "macAddress": "generated on first run"
 }
 ```
+
+`retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
+gives it one pixel per point and stretches the picture: softer, but lighter to render. The
+guest side of this setting is fixed when the instance is created; to change it later, also
+write `1` or `2` to `/etc/multipass-desktop/scale` in the guest.
 
 `diskGiB` and `release` only apply when the disk is created. To start over, delete the
 instance directory.
@@ -79,4 +85,6 @@ instance directory.
 | `Sources/MultipassDesktopPoC/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
 | `Sources/MultipassDesktopPoC/main.swift` | App delegate and menu |
 | `guest/user-data.yaml` | cloud-init template |
+| `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh` |
 | `Resources/` | `Info.plist` and the `com.apple.security.virtualization` entitlement |

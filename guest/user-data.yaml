@@ -1,5 +1,5 @@
 #cloud-config
-# Template. The app replaces @@HOSTNAME@@, @@PASSWORD@@ and @@SSH_KEYS@@ when it builds the seed ISO.
+# Template. The app fills in the @@...@@ placeholders when it builds the seed ISO.
 hostname: @@HOSTNAME@@
 
 users:
@@ -28,9 +28,28 @@ packages:
   # linux-modules-extra (sound and other drivers the desktop needs).
   - linux-image-generic
 
+write_files:
+  # Keeps the GNOME scale in step with the host display. See multipass-desktop-scale.py.
+  - path: /usr/local/bin/multipass-desktop-scale
+    permissions: "0755"
+    encoding: b64
+    content: @@SCALE_HELPER_B64@@
+  - path: /etc/xdg/autostart/multipass-desktop-scale.desktop
+    encoding: b64
+    content: @@SCALE_AUTOSTART_B64@@
+  # The login screen has its own autostart directory.
+  - path: /usr/share/gdm/greeter/autostart/multipass-desktop-scale.desktop
+    encoding: b64
+    content: @@SCALE_AUTOSTART_B64@@
+  - path: /etc/multipass-desktop/scale
+    content: "@@DISPLAY_SCALE@@\n"
+
 runcmd:
   - mkdir -p /mnt/host
   - grep -q '^hostshare ' /etc/fstab || echo 'hostshare /mnt/host virtiofs rw,nofail 0 0' >> /etc/fstab
+  # The desktop hands the network to NetworkManager. systemd-networkd then manages no link and
+  # its wait-online unit holds every boot for two minutes until it times out.
+  - systemctl disable systemd-networkd-wait-online.service
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
 

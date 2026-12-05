@@ -35,7 +35,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     log(text)
                     DispatchQueue.main.async { window.setStatus(text) }
                 }.prepare()
-                vmWindow.start(with: try VMConfig.build(for: instance))
+                vmWindow.start(
+                    with: try VMConfig.build(for: instance), retina: instance.settings.retina)
             } catch {
                 log("Error: \(error.localizedDescription)")
                 vmWindow.setStatus(error.localizedDescription)

@@ -100,13 +100,7 @@ struct ImagePreparer {
 
     private func createSeedISO(hdiutil: String) throws {
         status("Building the cloud-init seed ISO…")
-        guard
-            let template = Bundle.main.resourceURL?
-                .appendingPathComponent("guest/user-data.yaml"),
-            var userData = try? String(contentsOf: template, encoding: .utf8)
-        else {
-            throw PoCError("guest/user-data.yaml is missing from the app bundle. Run `make build`.")
-        }
+        var userData = try guestResource("user-data.yaml")
 
         let keys = hostSSHKeys()
         if keys.isEmpty {
@@ -117,6 +111,11 @@ struct ImagePreparer {
             .replacingOccurrences(of: "@@PASSWORD@@", with: try guestPassword())
             .replacingOccurrences(
                 of: "@@SSH_KEYS@@", with: keys.map { "\"\($0)\"" }.joined(separator: ", "))
+            .replacingOccurrences(of: "@@DISPLAY_SCALE@@", with: instance.settings.retina ? "2" : "1")
+            .replacingOccurrences(
+                of: "@@SCALE_HELPER_B64@@", with: try base64("multipass-desktop-scale.py"))
+            .replacingOccurrences(
+                of: "@@SCALE_AUTOSTART_B64@@", with: try base64("multipass-desktop-scale.desktop"))
 
         let staging = fm.temporaryDirectory
             .appendingPathComponent("cidata-\(UUID().uuidString)", isDirectory: true)
@@ -137,6 +136,20 @@ struct ImagePreparer {
             ])
         // The ISO holds the guest password in clear text.
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: instance.seedISOURL.path)
+    }
+
+    private func guestResource(_ name: String) throws -> String {
+        guard
+            let url = Bundle.main.resourceURL?.appendingPathComponent("guest/\(name)"),
+            let text = try? String(contentsOf: url, encoding: .utf8)
+        else {
+            throw PoCError("guest/\(name) is missing from the app bundle. Run `make build`.")
+        }
+        return text
+    }
+
+    private func base64(_ name: String) throws -> String {
+        Data(try guestResource(name).utf8).base64EncodedString()
     }
 
     private var hostName: String {

@@ -17,6 +17,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var vm: VZVirtualMachine?
     private var forceStopTimer: Timer?
+    private var retina = true
+    private var resizeDebounce: Timer?
     private var stoppedReported = false
 
     init(title: String) {
@@ -29,6 +31,7 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
 
         window.title = title
         window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentMinSize = NSSize(width: 640, height: 400)
         window.delegate = self
@@ -74,7 +77,18 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
 
     // MARK: Lifecycle
 
-    func start(with configuration: VZVirtualMachineConfiguration) {
+    /// - Parameter retina: when false, the guest display is sized in points and stretched by the
+    ///   view, instead of following the window's backing pixels.
+    func start(with configuration: VZVirtualMachineConfiguration, retina: Bool = true) {
+        self.retina = retina
+        vmView.automaticallyReconfiguresDisplay = retina
+        if !retina {
+            vmView.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(viewFrameChanged(_:)),
+                name: NSView.frameDidChangeNotification, object: vmView)
+        }
+
         let vm = VZVirtualMachine(configuration: configuration)
         vm.delegate = self
         self.vm = vm
@@ -89,11 +103,33 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
                 self.statusLabel.isHidden = true
                 self.vmView.isHidden = false
                 self.window.makeFirstResponder(self.vmView)
+                self.matchDisplayToViewInPoints()
             case .failure(let error):
                 log("VM failed to start: \(error.localizedDescription)")
                 self.setStatus("The virtual machine failed to start.\n\(error.localizedDescription)")
                 self.reportStopped()
             }
+        }
+    }
+
+    // MARK: Non-Retina display size
+
+    @objc private func viewFrameChanged(_ notification: Notification) {
+        // A live resize sends a stream of frame changes. Reconfigure once it settles.
+        resizeDebounce?.invalidate()
+        resizeDebounce = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) {
+            [weak self] _ in self?.matchDisplayToViewInPoints()
+        }
+    }
+
+    private func matchDisplayToViewInPoints() {
+        guard !retina, let display = vm?.graphicsDevices.first?.displays.first else { return }
+        let size = vmView.bounds.size
+        guard size.width >= 320, size.height >= 200, display.sizeInPixels != size else { return }
+        do {
+            try display.reconfigure(sizeInPixels: size)
+        } catch {
+            log("Display reconfigure failed: \(error.localizedDescription)")
         }
     }
 

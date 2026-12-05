@@ -23,8 +23,7 @@ ip:
 	@scripts/guest-ip.sh $(INSTANCE)
 
 ssh:
-	@ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-		ubuntu@$$(scripts/guest-ip.sh $(INSTANCE))
+	@INSTANCE=$(INSTANCE) scripts/guest-ssh.sh
 
 clean:
 	rm -rf .build build

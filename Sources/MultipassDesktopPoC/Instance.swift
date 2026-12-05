@@ -26,6 +26,10 @@ struct InstanceSettings: Codable {
     var sharedFolders: [String] = []
     /// Kept stable so the guest keeps its DHCP lease. Generated on first run.
     var macAddress: String?
+    /// true: the guest display has one pixel per screen pixel, and the guest scales its UI to 200%.
+    /// false: one guest pixel per point, stretched by the host. Softer, but a quarter of the
+    /// pixels to render and no help needed from the guest.
+    var retina = true
 
     init() {}
 
@@ -38,6 +42,7 @@ struct InstanceSettings: Codable {
         diskPath = try c.decodeIfPresent(String.self, forKey: .diskPath)
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
+        retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
     }
 }
 

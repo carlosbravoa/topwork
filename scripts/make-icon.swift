@@ -33,10 +33,32 @@ func render(_ pixels: Int) -> Data {
         roundedRect: NSRect(x: size * 0.38, y: size * 0.27, width: size * 0.24, height: size * 0.04),
         xRadius: size * 0.02, yRadius: size * 0.02
     ).fill()
-    // A dot on the screen, as a nod to the Ubuntu circle.
-    NSBezierPath(
-        ovalIn: NSRect(x: size * 0.455, y: size * 0.52, width: size * 0.09, height: size * 0.09)
-    ).fill()
+    // A small penguin on the screen: white body, dark belly, eyes and beak.
+    func oval(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSBezierPath {
+        NSBezierPath(ovalIn: NSRect(x: size * x, y: size * y, width: size * w, height: size * h))
+    }
+    let dark = NSColor(calibratedRed: 0.36, green: 0.10, blue: 0.27, alpha: 1)
+    oval(0.468, 0.444, 0.030, 0.016).fill()  // feet
+    oval(0.502, 0.444, 0.030, 0.016).fill()
+    oval(0.440, 0.452, 0.120, 0.150).fill()  // body
+    oval(0.458, 0.570, 0.084, 0.084).fill()  // head
+    for side in [CGFloat(-1), 1] {  // flippers
+        let flipper = oval(-0.014, -0.045, 0.028, 0.090)
+        var transform = AffineTransform(translationByX: size * (0.5 + side * 0.062), byY: size * 0.530)
+        transform.rotate(byDegrees: side * 20)
+        flipper.transform(using: transform)
+        flipper.fill()
+    }
+    dark.setFill()
+    oval(0.464, 0.462, 0.072, 0.112).fill()  // belly
+    oval(0.478, 0.616, 0.013, 0.013).fill()  // eyes
+    oval(0.509, 0.616, 0.013, 0.013).fill()
+    let beak = NSBezierPath()
+    beak.move(to: NSPoint(x: size * 0.486, y: size * 0.604))
+    beak.line(to: NSPoint(x: size * 0.514, y: size * 0.604))
+    beak.line(to: NSPoint(x: size * 0.500, y: size * 0.584))
+    beak.close()
+    beak.fill()
 
     NSGraphicsContext.current = nil
     return bitmap.representation(using: .png, properties: [:])!

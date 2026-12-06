@@ -256,3 +256,17 @@ instance directory.
 | `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |
+| `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses/` | Licence of the app, and the licences of the software inside the bundle |
+
+## Licence
+
+Topwork is free software under the [GNU General Public License, version 3](LICENSE).
+It comes with no warranty.
+
+The app bundle contains virglrenderer and libepoxy (MIT) and MoltenVK (Apache 2.0); see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The changes to virglrenderer in `patches/`
+are under virglrenderer's MIT licence.
+
+Topwork is an independent project. It is not affiliated with or endorsed by Canonical or
+Apple. Ubuntu and Multipass are trademarks of Canonical Ltd; Mac and macOS are trademarks of
+Apple Inc. The names are used here only to say what the app runs and where.

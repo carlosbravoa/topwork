@@ -28,6 +28,9 @@ build: $(VIRGL)
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
 	cp Resources/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	cp -R guest $(APP)/Contents/Resources/guest
+	# The licences of the app and of what it carries travel with it.
+	cp LICENSE THIRD-PARTY-NOTICES.md $(APP)/Contents/Resources/
+	cp -R licenses $(APP)/Contents/Resources/licenses
 	# libepoxy and MoltenVK do not come with macOS. They travel in the bundle.
 	cp $(EPOXY) $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	chmod u+w $(APP)/Contents/Frameworks/libepoxy.0.dylib

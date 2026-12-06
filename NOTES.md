@@ -45,6 +45,8 @@ backing scale is 2 and a full-screen window is 2936x1846 pixels, more than the p
 - Non-Retina mode (`"retina": false`): the guest gets the size in points (1280x800, then
   1096x694 after a resize) and the view stretches it.
 - Mouse clicks land where expected at every size tried.
+- The desktop feels smooth in normal use at Retina resolution, with software rendering
+  (Carlos's judgment, after using a terminal and the desktop).
 - Shut Down Guest with a user logged in: the guest powered off in 4 s, without a GNOME
   confirmation dialog.
 
@@ -61,7 +63,7 @@ backing scale is 2 and a full-screen window is 2936x1846 pixels, more than the p
 **Not verified yet**
 
 - Moving the window between a Retina and a non-Retina display.
-- Subjective smoothness (window dragging, video) without GPU acceleration.
+- Video playback without GPU acceleration.
 
 **Measurements**
 

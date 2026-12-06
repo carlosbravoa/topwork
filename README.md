@@ -132,16 +132,54 @@ or the `portForwards` key of the VM's `config.json` (see "Instance state").
 
 ## Roadmap
 
-Planned, not started:
+Nothing here is started. The list is in three parts: what cannot be done today, what is
+worth trying next, and smaller gaps.
 
-1. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run so far.
-2. **OpenGL 4.2 and later in the guest.** The guest gets OpenGL 4.1 (core and
-   compatibility profiles) and OpenGL ES 3.0, which is as far as Apple's OpenGL goes.
-   Programs that need 4.2 or later (Blender needs 4.3) do not run. The likely way there
-   is OpenGL on top of Vulkan, which is not ready (see below).
-3. **Drawing in a process of its own.** Apple's OpenGL can crash or abort on what a guest
-   program asks for, and that takes the VM with it. The cases found are worked around
-   (see NOTES.md), but only a separate process would contain the ones not found yet.
+### Not feasible right now
+
+- **OpenGL 4.2 and later in the guest.** virgl draws with Apple's OpenGL, which ends at 4.1
+  and is no longer developed. So there are no compute shaders and no shader storage buffers,
+  and programs that need them (Blender needs 4.3) do not run. The other way, OpenGL on top
+  of Vulkan (Zink), was tried and is not ready: on MoltenVK Zink does not start, and on
+  KosmicKrisp it starts but offers only OpenGL 2.1 at half the speed, because Metal has no
+  geometry shaders and no transform feedback (see "Vulkan (experimental)" below). This
+  changes only if a Vulkan driver for the Mac emulates those features.
+- **Vulkan on Ubuntu 24.04, or on the stock 26.04 kernel.** The guest needs Linux 7.2 or
+  later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
+  or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
+  proposed pocket.
+- **Launching without the macOS warning.** The app is signed ad hoc. Removing the "Open
+  Anyway" step needs a Developer ID and notarization, which need a paid Apple developer
+  account.
+
+### To explore later
+
+1. **Drawing in a process of its own.** Apple's OpenGL can crash, abort or hang the GPU on
+   what a guest program asks for, and that takes the VM with it. The cases found are worked
+   around (see NOTES.md), but only a separate process would contain the ones not found yet,
+   and it would also put a real boundary between guest GPU commands and the app.
+2. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run. Next: real
+   programs and games, and what MoltenVK lacks for them.
+3. **Zink again, as the Mac Vulkan drivers grow.** Repeat the test with newer KosmicKrisp
+   and MoltenVK releases. Also open: why Zink on Wayland EGL fails to create its screen.
+4. **The OpenGL tests that still fail.** Of 9,196 piglit tests, 1,366 fail: about 1,000 in
+   double-precision shader arithmetic, 145 in GLSL 1.30 (clip distances, old colour
+   interpolation), 111 multisample, 47 tessellation. None of the causes is known yet; some
+   may be faults of Apple's OpenGL that cannot be fixed from here.
+5. **Sending the virglrenderer changes upstream.** The app carries one patch for Apple's
+   OpenGL. Parts of it would help any virglrenderer user on macOS.
+6. **Other Macs and macOS versions.** Everything was run on one Apple M5 with macOS 27.0.
+
+### Smaller gaps
+
+- Port forwarding carries TCP only, not UDP.
+- The manager's buttons for adding and removing a forwarded port were not clicked by hand;
+  forwarding was tested through the config file and `--forward`.
+- VMs created with 0.1.0 keep their old guest agent until it is updated by hand (see "Port
+  forwarding"). The app could offer the update.
+- The guest password is stored in clear text in the instance directory (mode 0600). The
+  Keychain would be the place for it.
+- "Shut Down Guest" sometimes times out and the app then forces the stop (see NOTES.md).
 
 ## Building
 

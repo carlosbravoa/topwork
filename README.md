@@ -5,11 +5,12 @@
 A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
 shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 
-![Ubuntu 24.04 desktop in the app, with neofetch and glxinfo in a terminal](Docs/screenshot.png)
+![Ubuntu 26.04 desktop in the app: a terminal with fastfetch, glxinfo and vulkaninfo, and vkcube running](Docs/screenshot.png)
 
-*The guest display of a GPU-accelerated VM at 2560x1600, saved by the app. neofetch shows the
-virtual hardware the guest sees; the `glxinfo` lines show that OpenGL is rendered by the Mac's
-GPU through virgl.*
+*The guest display of an Ubuntu 26.04 VM created with the Vulkan option, at 2560x1600, saved
+by the app. fastfetch shows the virtual hardware the guest sees. The `glxinfo` lines show
+OpenGL rendered by the Mac's GPU through virgl, the `vulkaninfo` lines show Vulkan 1.4
+through Venus, and the cube on the left is `vkcube` drawing with it.*
 
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu

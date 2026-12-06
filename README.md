@@ -210,8 +210,19 @@ and is chosen when the VM is created, because the guest needs Linux 7.2 or later
 maps GPU memory in 16 KB pages and older kernels do not tell Mesa. Ubuntu 26.04 ships 7.0, so
 the first boot adds the `resolute-proposed` pocket, pinned so that nothing is taken from it
 by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
-kernel still in testing. Only `vulkaninfo` and `vkcube` have been run. OpenGL through Vulkan
-(Zink) does not give a newer OpenGL than 2.1, on MoltenVK or on KosmicKrisp. See [NOTES.md](NOTES.md).
+kernel still in testing. Only `vulkaninfo` and `vkcube` have been run.
+
+Vulkan does not raise the guest's OpenGL version, which stays at 2.1. The way to get there
+would be Zink, Mesa's OpenGL on top of Vulkan, and it was tried with both Vulkan drivers
+for the Mac:
+
+- **MoltenVK** (the one in the app): Zink does not start; it needs a feature MoltenVK lacks.
+- **KosmicKrisp** (Mesa's driver, from Homebrew's `mesa`; tested, not shipped): Vulkan works
+  as on MoltenVK, and Zink starts, but still offers OpenGL 2.1, because Metal has no
+  geometry shaders and no transform feedback. It was also half as fast as the current
+  OpenGL path (glmark2, four scenes: 730 against 1425).
+
+So MoltenVK stays, and OpenGL keeps going through virgl. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The

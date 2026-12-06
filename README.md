@@ -55,7 +55,9 @@ Not tested, so do not rely on it:
 
 ## Install (no developer tools needed)
 
-`make dist` produces `build/Topwork.dmg`. The intended steps on the target Mac (Apple
+Download `Topwork.dmg` from the
+[latest release](https://github.com/carlosbravoa/topwork/releases/latest), or build it with
+`make dist` (it lands in `build/Topwork.dmg`). The intended steps on the target Mac (Apple
 Silicon; see above for what was tested) are:
 
 1. Open the disk image and drag the app to Applications.

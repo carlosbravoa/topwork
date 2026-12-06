@@ -60,7 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         let gpu = CustomGPU(
                             width: VMConfig.initialDisplaySize.width,
                             height: VMConfig.initialDisplaySize.height,
-                            accelerated: instance.settings.customGPUIsAccelerated)
+                            accelerated: instance.settings.customGPUIsAccelerated,
+                            vulkan: instance.settings.customGPUVulkan)
                         customDevices.append(gpu.makeConfiguration())
                         // `kill -USR1 <pid>` saves the current frame in the instance directory.
                         let frameURL = instance.directory.appendingPathComponent("frame.png")

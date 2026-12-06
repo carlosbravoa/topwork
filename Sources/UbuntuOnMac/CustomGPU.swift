@@ -54,20 +54,36 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     /// Guest memory behind each resource. Kept alive while virglrenderer points into it.
     private var backings: [UInt32: [VZGuestMemoryMapping]] = [:]
     private var sizes: [UInt32: (width: Int, height: Int)] = [:]
+    /// Blob resources currently mapped into the host-visible region: offset and length.
+    private var blobMappings: [UInt32: (offset: UInt64, length: UInt64)] = [:]
     /// Commands whose answer waits for the GPU to finish the work before them.
     private var fenced: [(fence: UInt32, element: VZVirtioQueueElement, response: Data)] = []
+    /// Fenced commands of contexts with their own timelines (Vulkan).
+    private var contextFenced:
+        [(ctx: UInt32, ring: UInt32, fence: UInt64, element: VZVirtioQueueElement, response: Data)] = []
+    /// Capsets offered: VIRGL, VIRGL2 and, with the Vulkan backend, VENUS.
+    private var capsetCount: UInt32 { vulkan && vg_has_vulkan() ? 3 : 2 }
     private var pollTimer: DispatchSourceTimer?
 
-    init(width: Int, height: Int, accelerated: Bool = false) {
+    /// Vulkan spike: offer what the guest's Venus driver looks for. See NOTES.md.
+    private let vulkan: Bool
+    /// Size of the region where host memory is mapped into the guest (shared memory ID 1).
+    static let hostVisibleRegionSize: UInt64 = 8 << 30
+
+    init(width: Int, height: Int, accelerated: Bool = false, vulkan: Bool = false) {
         self.width = width
         self.height = height
         self.accelerated = accelerated
+        self.vulkan = vulkan && accelerated
         super.init()
         guard accelerated else { return }
         let thread = RenderThread()
         thread.start()
         var result: Int32 = 0
-        thread.sync { result = vg_init() }
+        thread.sync { result = vg_init(self.vulkan) }
+        if result == 0, self.vulkan {
+            log("Custom GPU: Vulkan backend \(vg_has_vulkan() ? "started" : "not available in this build")")
+        }
         if result == 0 {
             renderThread = thread
             log("Custom GPU: virglrenderer started on \(String(cString: vg_host_description()))")
@@ -103,7 +119,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             var data = Data(count: 16)
             data.storeLE(UInt32(1), at: 0)
             data.storeLE(UInt32(1), at: 8)
-            if accelerated { data.storeLE(UInt32(2), at: 12) }
+            if accelerated { data.storeLE(capsetCount, at: 12) }
             device.update(
                 VZVirtioDeviceSpecificConfiguration(configurationData: data)
             ) { error in
@@ -123,8 +139,17 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         var data = Data(count: 16)
         data.storeLE(UInt32(1), at: 8)
         if accelerated {
-            data.storeLE(UInt32(2), at: 12)  // capsets: VIRGL and VIRGL2
+            data.storeLE(capsetCount, at: 12)  // capsets: VIRGL, VIRGL2, maybe VENUS
             config.optionalFeatures.subset0 |= 1  // VIRTIO_GPU_F_VIRGL
+        }
+        if vulkan {
+            // VIRTIO_GPU_F_RESOURCE_BLOB (3), VIRTIO_GPU_F_CONTEXT_INIT (4), and the
+            // host-visible region, VIRTIO_GPU_SHM_ID_HOST_VISIBLE (1).
+            config.optionalFeatures.subset0 |= 1 << 3 | 1 << 4
+            config.sharedMemoryRegions = [
+                VZVirtioSharedMemoryRegionConfiguration(
+                    regionID: 1, size: Self.hostVisibleRegionSize)
+            ]
         }
         config.deviceSpecificConfiguration = VZVirtioDeviceSpecificConfiguration(
             configurationData: data)
@@ -165,6 +190,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             renderThread.sync { vg_reset() }
             // The guest gave up on these; their queue no longer exists.
             fenced.removeAll()
+            contextFenced.removeAll()
             backings.removeAll()
             sizes.removeAll()
         }
@@ -180,7 +206,11 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
                 }
                 self.completeFences()
             }
-            if !fenced.isEmpty { startPolling() }
+            // Apple's shared memory calls must be made on this queue, not the render thread.
+            let work = deviceQueueWork
+            deviceQueueWork = []
+            for item in work { item() }
+            if !fenced.isEmpty || !contextFenced.isEmpty { startPolling() }
             return
         }
         while let element = queue.nextElement() {
@@ -202,6 +232,10 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         static let detachBacking: UInt32 = 0x107
         static let getCapsetInfo: UInt32 = 0x108
         static let getCapset: UInt32 = 0x109
+        static let resourceCreateBlob: UInt32 = 0x10c
+        static let setScanoutBlob: UInt32 = 0x10d
+        static let resourceMapBlob: UInt32 = 0x208
+        static let resourceUnmapBlob: UInt32 = 0x209
         static let ctxCreate: UInt32 = 0x200
         static let ctxDestroy: UInt32 = 0x201
         static let ctxAttachResource: UInt32 = 0x202
@@ -219,6 +253,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         static let okDisplayInfo: UInt32 = 0x1101
         static let okCapsetInfo: UInt32 = 0x1102
         static let okCapset: UInt32 = 0x1103
+        static let okMapInfo: UInt32 = 0x1106
         static let errUnspec: UInt32 = 0x1200
         static let errInvalidResource: UInt32 = 0x1202
         static let errInvalidParameter: UInt32 = 0x1204
@@ -371,7 +406,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             var id: UInt32 = 0
             var version: UInt32 = 0
             var size: UInt32 = 0
-            if word(0) < 2 { vg_capset_info(word(0), &id, &version, &size) }
+            if word(0) < capsetCount { vg_capset_info(word(0), &id, &version, &size) }
             status = Response.okCapsetInfo
             payload = Data(count: 16)
             payload.storeLE(id, at: 0)
@@ -382,11 +417,11 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             var id: UInt32 = 0
             var version: UInt32 = 0
             var size: UInt32 = 0
-            guard word(0) == 1 || word(0) == 2 else {
+            guard word(0) == 1 || word(0) == 2 || (word(0) == 4 && capsetCount == 3) else {
                 status = Response.errInvalidParameter
                 break
             }
-            vg_capset_info(word(0) - 1, &id, &version, &size)
+            vg_capset_info(word(0) == 4 ? 2 : word(0) - 1, &id, &version, &size)
             payload = Data(count: Int(size))
             payload.withUnsafeMutableBytes { vg_fill_caps(word(0), word(1), $0.baseAddress) }
             status = Response.okCapset
@@ -458,7 +493,15 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             let length = min(Int(word(0)), 64)
             let name = request.subdata(in: (request.startIndex + 32)..<(request.startIndex + 32 + length))
             name.withUnsafeBytes {
-                check(vg_ctx_create(ctx, UInt32(length), $0.bindMemory(to: CChar.self).baseAddress))
+                let text = $0.bindMemory(to: CChar.self).baseAddress
+                // With context types the second word names the capset the context is for.
+                if vulkan, word(1) & 0xff != 0 {
+                    let result = vg_ctx_create_with_capset(ctx, word(1) & 0xff, UInt32(length), text)
+                    log("Custom GPU: context \(ctx) for capset \(word(1) & 0xff): \(result)")
+                    check(result)
+                } else {
+                    check(vg_ctx_create(ctx, UInt32(length), text))
+                }
             }
 
         case Command.ctxDestroy:
@@ -485,6 +528,65 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
 
         case Command.setScanout where request.count >= 48:
             scanoutResource = request.loadLE(UInt32.self, at: 44)
+
+        case Command.setScanoutBlob where vulkan && request.count >= 56:
+            scanoutResource = request.loadLE(UInt32.self, at: 44)
+            sizes[scanoutResource] = (Int(word(6)), Int(word(7)))
+
+        case Command.resourceCreateBlob where vulkan && request.count >= 56:
+            let count = Int(word(3))
+            guard request.count >= 56 + count * 16 else {
+                status = Response.errInvalidParameter
+                break
+            }
+            var mappings: [VZGuestMemoryMapping] = []
+            var vectors: [iovec] = []
+            for index in 0..<count {
+                let address = request.loadLE(UInt64.self, at: 56 + index * 16)
+                let length = Int(request.loadLE(UInt32.self, at: 64 + index * 16))
+                guard
+                    let mapping = device.guestMemoryMapping(
+                        atPhysicalAddress: address, length: length)
+                else {
+                    status = Response.errUnspec
+                    break
+                }
+                mappings.append(mapping)
+                vectors.append(iovec(iov_base: mapping.mutableBytes, iov_len: length))
+            }
+            if status == Response.okNoData {
+                let result = vg_resource_create_blob(
+                    word(0), ctx, word(1), word(2), request.loadLE(UInt64.self, at: 40),
+                    request.loadLE(UInt64.self, at: 48), vectors, UInt32(vectors.count))
+                check(result)
+                if result == 0 {
+                    backings[word(0)] = mappings
+                } else {
+                    log(
+                        "Custom GPU: blob \(word(0)) (mem \(word(1)), flags \(word(2)), "
+                            + "size \(request.loadLE(UInt64.self, at: 48))) failed: \(result)")
+                }
+            }
+
+        case Command.resourceMapBlob where vulkan && request.count >= 40:
+            // Answers on its own: mapping into the guest finishes later, on the device queue.
+            mapBlob(word(0), offset: request.loadLE(UInt64.self, at: 32), request: request,
+                element: element, device: device)
+            return
+
+        case Command.resourceUnmapBlob where vulkan && request.count >= 28:
+            if let mapping = blobMappings.removeValue(forKey: word(0)),
+                let region = device.sharedMemoryRegions.first
+            {
+                deviceQueueWork.append {
+                    region.unmapMemory(atOffset: mapping.offset, size: mapping.length) { error in
+                        if let error {
+                            log("Custom GPU: unmap failed: \(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
+            check(vg_resource_unmap(word(0)))
 
         case Command.resourceFlush where request.count >= 44:
             if request.loadLE(UInt32.self, at: 40) == scanoutResource { present() }
@@ -515,7 +617,16 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         let response = makeResponse(
             status, payload: payload, to: request, room: element.writeBuffersAvailableByteCount)
         // A fenced command is answered when the GPU has caught up with it.
-        if request.loadLE(UInt32.self, at: 4) & 1 != 0 {
+        let flags = request.loadLE(UInt32.self, at: 4)
+        if flags & 3 == 3 {
+            // FENCE with INFO_RING_IDX: a fence on one of the context's own timelines.
+            let ring = UInt32(request[request.startIndex + 20])
+            let fence = request.loadLE(UInt64.self, at: 8)
+            if vg_create_context_fence(ctx, ring, fence) == 0 {
+                contextFenced.append((ctx, ring, fence, element, response))
+                return
+            }
+        } else if flags & 1 != 0 {
             let fence = UInt32(truncatingIfNeeded: request.loadLE(UInt64.self, at: 8))
             if vg_create_fence(fence, ctx) == 0 {
                 fenced.append((fence, element, response))
@@ -525,6 +636,68 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         try? element.write(response)
         element.returnToQueue()
     }
+
+    /// Render thread. Maps a host blob into the guest's host-visible region at the offset the
+    /// guest chose. Apple's API wants pointer, offset and length aligned to the host page
+    /// size (16 KB); the guest works in 4 KB pages, so this is where a mismatch shows.
+    private func mapBlob(
+        _ resource: UInt32, offset: UInt64, request: Data, element: VZVirtioQueueElement,
+        device: VZCustomVirtioDevice
+    ) {
+        func answer(_ status: UInt32, info: UInt32 = 0) {
+            var payload = Data(count: 8)
+            payload.storeLE(info, at: 0)
+            if status >= Response.errUnspec { errors += 1 }
+            try? element.write(
+                makeResponse(
+                    status, payload: status == Response.okMapInfo ? payload : Data(), to: request,
+                    room: element.writeBuffersAvailableByteCount))
+            element.returnToQueue()
+        }
+        var pointer: UnsafeMutableRawPointer?
+        var size: UInt64 = 0
+        var info: UInt32 = 0
+        let result = vg_resource_map(resource, &pointer, &size, &info)
+        guard result == 0, let pointer, let region = device.sharedMemoryRegions.first else {
+            log("Custom GPU: blob \(resource) cannot be mapped on the host (\(result))")
+            answer(Response.errUnspec)
+            return
+        }
+        let page = UInt64(vm_page_size)
+        let length = (size + page - 1) / page * page
+        let aligned =
+            UInt64(UInt(bitPattern: pointer)) % page == 0 && offset % page == 0
+        blobMapCount += 1
+        if !aligned { blobMisaligned += 1 }
+        if blobMapCount <= 20 || !aligned && blobMisaligned <= 20 {
+            log(
+                "Custom GPU: map blob \(resource): host \(pointer), size \(size), guest offset "
+                    + "0x\(String(offset, radix: 16))\(aligned ? "" : " (not 16 KB aligned)")")
+        }
+        deviceQueueWork.append { [weak self] in
+          region.mapMemory(pointer, atOffset: offset, size: length) { [weak self] error in
+            // Device queue.
+            guard let self else { return }
+            if self.blobMapCount <= 20 {
+                log("Custom GPU: map blob \(resource) finished: \(error?.localizedDescription ?? "ok"), info \(info)")
+            }
+            if let error {
+                log("Custom GPU: mapping blob \(resource) failed: \(error.localizedDescription)")
+                self.renderThread?.sync { _ = vg_resource_unmap(resource) }
+                answer(Response.errUnspec)
+            } else {
+                self.renderThread?.sync {
+                    self.blobMappings[resource] = (offset, length)
+                }
+                answer(Response.okMapInfo, info: info)
+            }
+          }
+        }
+    }
+    /// Work the render thread leaves for the device queue; run after each batch of commands.
+    private var deviceQueueWork: [() -> Void] = []
+    private var blobMapCount = 0
+    private var blobMisaligned = 0
 
     private func startPolling() {
         guard pollTimer == nil else { return }
@@ -540,7 +713,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
 
     private func pollFences() {
         renderThread?.sync { self.completeFences() }
-        if fenced.isEmpty {
+        if fenced.isEmpty && contextFenced.isEmpty {
             pollTimer?.cancel()
             pollTimer = nil
         }
@@ -548,9 +721,27 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
 
     /// Render thread. Answers the fenced commands the GPU has caught up with.
     private func completeFences() {
-        guard !fenced.isEmpty else { return }
+        guard !fenced.isEmpty || !contextFenced.isEmpty else { return }
         var signalled: UInt32 = 0
-        guard vg_poll(&signalled) else { return }
+        let any = vg_poll(&signalled)
+        if !contextFenced.isEmpty {
+            var buffer = [vg_context_fence](repeating: vg_context_fence(), count: 256)
+            let count = Int(vg_take_context_fences(&buffer, 256))
+            for item in buffer.prefix(count) {
+                // A signalled fence also completes the earlier ones on the same timeline.
+                let done = contextFenced.filter {
+                    $0.ctx == item.ctx && $0.ring == item.ring && $0.fence <= item.fence
+                }
+                contextFenced.removeAll {
+                    $0.ctx == item.ctx && $0.ring == item.ring && $0.fence <= item.fence
+                }
+                for entry in done {
+                    try? entry.element.write(entry.response)
+                    entry.element.returnToQueue()
+                }
+            }
+        }
+        guard any else { return }
         // Fences complete in order, so everything up to this one is done.
         let done = fenced.filter { Int32(bitPattern: signalled &- $0.fence) >= 0 }
         fenced.removeAll { Int32(bitPattern: signalled &- $0.fence) >= 0 }

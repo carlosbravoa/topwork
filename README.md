@@ -196,7 +196,9 @@ the guest display follows the window size. The guest must have been created with
 the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's display, which
 stays attached because the framework only forwards keyboard and pointer when it is there.
 `customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
-second window, main window, and acceleration. See [NOTES.md](NOTES.md).
+second window, main window, and acceleration. `customGPUVulkan` belongs to an unfinished
+experiment that gives the guest Vulkan; it needs a special build and currently breaks the
+desktop. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The
@@ -225,6 +227,6 @@ instance directory.
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
 | `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
 | `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |
-| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `build-virglrenderer-venus.sh` (Vulkan experiment); `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |

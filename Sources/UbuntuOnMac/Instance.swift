@@ -45,6 +45,9 @@ struct InstanceSettings: Codable {
     var customGPUOnly = false
     /// With `customGPU`: offers OpenGL acceleration (virgl) to the guest.
     var customGPU3D = false
+    /// Vulkan spike (not working yet): also offers blob resources, context types and a
+    /// host-visible memory region on the GPU device, which the guest's Venus driver needs.
+    var customGPUVulkan = false
 
     var usesCustomGPU: Bool { gpuAcceleration || customGPU }
     var customGPUIsMainDisplay: Bool { gpuAcceleration || (customGPU && customGPUOnly) }
@@ -68,6 +71,8 @@ struct InstanceSettings: Codable {
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU
         customGPUOnly = try c.decodeIfPresent(Bool.self, forKey: .customGPUOnly) ?? customGPUOnly
         customGPU3D = try c.decodeIfPresent(Bool.self, forKey: .customGPU3D) ?? customGPU3D
+        customGPUVulkan =
+            try c.decodeIfPresent(Bool.self, forKey: .customGPUVulkan) ?? customGPUVulkan
     }
 }
 

@@ -52,15 +52,55 @@ static void write_fence(void *unused, uint32_t fence)
     latest_fence = fence;
 }
 
+// Signalled context fences wait here until the device collects them. With the server in
+// thread mode the callback can come from another thread.
+#include <pthread.h>
+static pthread_mutex_t fence_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct vg_context_fence context_fences[4096];
+static uint32_t context_fence_count;
+static bool vulkan_running;
+
+static void write_context_fence(void *unused, uint32_t ctx, uint32_t ring, uint64_t fence)
+{
+    pthread_mutex_lock(&fence_lock);
+    if (context_fence_count < 4096)
+        context_fences[context_fence_count++] = (struct vg_context_fence){ctx, ring, fence};
+    pthread_mutex_unlock(&fence_lock);
+}
+
+uint32_t vg_take_context_fences(struct vg_context_fence *out, uint32_t capacity)
+{
+    pthread_mutex_lock(&fence_lock);
+    uint32_t count = context_fence_count < capacity ? context_fence_count : capacity;
+    memcpy(out, context_fences, count * sizeof *out);
+    memmove(context_fences, context_fences + count,
+        (context_fence_count - count) * sizeof *out);
+    context_fence_count -= count;
+    pthread_mutex_unlock(&fence_lock);
+    return count;
+}
+
+int vg_create_context_fence(uint32_t ctx, uint32_t ring, uint64_t fence)
+{
+    return virgl_renderer_context_create_fence(ctx, 0, ring, fence);
+}
+
+bool vg_has_vulkan(void) { return vulkan_running; }
+
 static struct virgl_renderer_callbacks callbacks = {
+#ifdef CVIRGL_VENUS
+    .version = 3,
+    .write_context_fence = write_context_fence,
+#else
     .version = 1,
+#endif
     .write_fence = write_fence,
     .create_gl_context = create_context,
     .destroy_gl_context = destroy_context,
     .make_current = make_current,
 };
 
-int vg_init(void)
+int vg_init(bool vulkan)
 {
     CGLPixelFormatAttribute attributes[] = {
         kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core,
@@ -72,8 +112,18 @@ int vg_init(void)
     GLint count = 0;
     if (CGLChoosePixelFormat(attributes, &pixel_format, &count) != kCGLNoError) return -1;
     if (CGLCreateContext(pixel_format, NULL, &root_context) != kCGLNoError) return -2;
-    int result = virgl_renderer_init(&cookie, 0, &callbacks);
+    int flags = 0;
+#ifdef CVIRGL_VENUS
+    if (vulkan) flags = VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER;
+#endif
+    int result = virgl_renderer_init(&cookie, flags, &callbacks);
+    if (result != 0 && flags != 0) {
+        // Fall back to OpenGL only.
+        flags = 0;
+        result = virgl_renderer_init(&cookie, 0, &callbacks);
+    }
     if (result != 0) return result;
+    vulkan_running = flags != 0;
     snprintf(description, sizeof description, "OpenGL %s, %s",
         (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
     return 0;
@@ -89,8 +139,8 @@ void vg_reset(void)
 
 void vg_capset_info(uint32_t index, uint32_t *capset_id, uint32_t *max_version, uint32_t *max_size)
 {
-    // Index 0 is VIRGL (1), index 1 is VIRGL2 (2).
-    *capset_id = index + 1;
+    // Index 0 is VIRGL (1), index 1 is VIRGL2 (2), index 2 is VENUS (4).
+    *capset_id = index == 2 ? 4 : index + 1;
     virgl_renderer_get_cap_set(*capset_id, max_version, max_size);
 }
 
@@ -155,6 +205,39 @@ int vg_ctx_create(uint32_t ctx, uint32_t name_length, const char *name)
 {
     return virgl_renderer_context_create(ctx, name_length, name);
 }
+
+int vg_ctx_create_with_capset(uint32_t ctx, uint32_t capset_id, uint32_t name_length, const char *name)
+{
+    return virgl_renderer_context_create_with_flags(ctx, capset_id, name_length, name);
+}
+
+int vg_resource_create_blob(
+    uint32_t handle, uint32_t ctx, uint32_t blob_mem, uint32_t blob_flags, uint64_t blob_id,
+    uint64_t size, const struct iovec *iov, uint32_t count)
+{
+    struct iovec *copy = NULL;
+    if (count) {
+        copy = malloc(sizeof(struct iovec) * count);
+        if (!copy) return -1;
+        memcpy(copy, iov, sizeof(struct iovec) * count);
+    }
+    struct virgl_renderer_resource_create_blob_args args = {
+        .res_handle = handle, .ctx_id = ctx, .blob_mem = blob_mem, .blob_flags = blob_flags,
+        .blob_id = blob_id, .size = size, .iovecs = copy, .num_iovs = count,
+    };
+    int result = virgl_renderer_resource_create_blob(&args);
+    if (result != 0) free(copy);
+    return result;
+}
+
+int vg_resource_map(uint32_t handle, void **pointer, uint64_t *size, uint32_t *map_info)
+{
+    int result = virgl_renderer_resource_map(handle, pointer, size);
+    if (result == 0) virgl_renderer_resource_get_map_info(handle, map_info);
+    return result;
+}
+
+int vg_resource_unmap(uint32_t handle) { return virgl_renderer_resource_unmap(handle); }
 
 void vg_ctx_destroy(uint32_t ctx) { virgl_renderer_context_destroy(ctx); }
 void vg_ctx_attach(uint32_t ctx, uint32_t handle) { virgl_renderer_ctx_attach_resource(ctx, handle); }

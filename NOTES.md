@@ -530,6 +530,75 @@ in 4 s. The install took about 10 minutes.
 
 `neofetch` is not in the 26.04 archive; `fastfetch` is.
 
+## Spike: Vulkan in the guest (Venus)
+
+Question: can the guest get Vulkan from the Mac's GPU through the app's virtio-gpu device?
+Answer: yes. In an Ubuntu 26.04 guest, `vulkaninfo` reports
+
+```
+deviceName = Virtio-GPU Venus (Apple M5)    apiVersion = 1.4.343
+driverName = venus                          driverInfo = Mesa 26.2.4
+```
+
+and `vkcube --c 300` (Wayland) runs its 300 frames and exits with status 0. It is not usable
+yet: the desktop itself breaks while the Vulkan features are switched on (below), so no
+Vulkan picture has been seen, and nothing was measured. Done unattended, over SSH.
+
+How it is put together:
+
+- **Host Vulkan driver:** MoltenVK 1.4.2 from Homebrew (Vulkan 1.4 on Metal), copied into
+  the app bundle, where virglrenderer loads it by name.
+- **virglrenderer:** the main branch (commit 7b0f9d6), not 1.3.0. Only main can run Venus on
+  macOS: the render server as a thread in the app's process (`-Drender-server-mode=thread`)
+  and memory shared by pointer instead of by Linux file descriptors.
+  `scripts/build-virglrenderer-venus.sh` builds it into `vendor/venus`, and
+  `UBUNTU_ON_MAC_VENUS=1 make build` builds the app against it. The normal build is
+  unchanged and still uses 1.3.0.
+- **Device:** with `"customGPUVulkan": true` in `config.json` the device offers
+  `VIRTIO_GPU_F_RESOURCE_BLOB` and `VIRTIO_GPU_F_CONTEXT_INIT`, an 8 GB host-visible shared
+  memory region (ID 1), and the VENUS capset (4). New commands: `RESOURCE_CREATE_BLOB`,
+  `RESOURCE_MAP_BLOB`, `RESOURCE_UNMAP_BLOB`, `SET_SCANOUT_BLOB`, context creation with a
+  capset, and fences on per-context timelines.
+- **Apple's API is enough.** `VZVirtioSharedMemoryRegionConfiguration` advertises the region
+  (the guest kernel logs `Host memory window: 0x400000000 +0x200000000`) and
+  `VZVirtioSharedMemoryRegion.mapMemory` maps a host pointer into it. It must be called on
+  the device queue (it asserts), and pointer, offset and size must be multiples of 16 KB.
+
+**The page-size problem is real, and already solved upstream.** The guest kernel hands out
+offsets in the region in 4 KB steps. The first blob (135168 bytes at offset 0) mapped; the
+second, at offset 0x21000, was refused: "The offset must satisfy alignment requirement of
+16384 bytes". The upstream fix is the feature `VIRTIO_GPU_F_BLOB_ALIGNMENT`: the device
+states an alignment, the kernel passes it on (Linux 7.2 and later, per the research; not
+checked here), and Mesa rounds blob sizes up to it. Ubuntu 26.04's Mesa 26.2.4 already has
+that code (`gpu->blob_alignment` in `vn_renderer_virtgpu.c`); its 7.0 kernel does not
+report the value, so the alignment stays 1. For the spike the Venus driver alone was rebuilt
+in the guest from the Ubuntu source package with that default changed to 16384, installed in
+`/opt/venus16k` and selected with `VK_ICD_FILENAMES`. With it every mapping was aligned and
+succeeded. So a stock Ubuntu should work once its kernel is 7.2 or later and the device
+offers the feature (not implemented yet); until then the guest needs a one-line Mesa change
+or another kernel. A 64 KB-page kernel was not tried.
+
+Open problems, in order of importance:
+
+1. **The desktop breaks when blob resources are offered.** With the Vulkan switch on,
+   gnome-shell's OpenGL (virgl) context reports GL error 1280 and
+   `context 2 failed to dispatch END_TRANSFERS: 22`, the guest kernel logs failed commands,
+   and the display stays black. It happens with virglrenderer 1.3.0 and main, before any
+   Vulkan use. Not diagnosed. Until it is fixed, Vulkan and a working desktop exclude each
+   other.
+2. **No Vulkan picture verified**, for that reason. Presenting Venus frames to the
+   compositor is untested.
+3. **OpenGL on Vulkan (Zink) does not start on MoltenVK:** "Zink requires the nullDescriptor
+   feature". So this does not lift the OpenGL 2.1 limit. KosmicKrisp, the other Vulkan
+   driver for Metal, was not tried.
+4. `VIRTIO_GPU_F_BLOB_ALIGNMENT` is not offered yet, and a 7.2 kernel was not tried.
+5. The Vulkan build links MoltenVK from Homebrew by hand; it is not part of `make dist`.
+6. As with OpenGL, the guest's commands run inside the app's process. Not a security
+   boundary.
+
+State of the test VM `check2604`: automatic login on, the patched driver in `/opt/venus16k`,
+Mesa's source and build dependencies installed, `customGPUVulkan` back to false.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

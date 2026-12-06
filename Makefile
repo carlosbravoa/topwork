@@ -39,6 +39,12 @@ build: $(VIRGL)
 	cp Resources/VM-Info.plist $(HELPER)/Contents/Info.plist
 	mkdir -p $(HELPER)/Contents/Resources
 	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
+	# Vulkan spike (UBUNTU_ON_MAC_VENUS=1): the renderer loads MoltenVK by name from here.
+	if [ "$$UBUNTU_ON_MAC_VENUS" = 1 ]; then \
+		cp /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib $(APP)/Contents/Frameworks/ && \
+		chmod u+w $(APP)/Contents/Frameworks/libMoltenVK.dylib && \
+		$(SIGN) $(APP)/Contents/Frameworks/libMoltenVK.dylib; \
+	fi
 	$(SIGN) $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	$(SIGN) --entitlements Resources/entitlements.plist $(HELPER)
 	$(SIGN) --entitlements Resources/entitlements.plist $(APP)

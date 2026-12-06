@@ -11,10 +11,39 @@ PoC" in older notes and commits); it runs standalone and does not touch `multipa
 [NOTES.md](NOTES.md), and the path to a `multipassd` integration is in the
 [integration note](Docs/Integration%20note.md).
 
+## What has been tested
+
+Everything in this README was run on one machine only:
+
+| | Tested |
+| --- | --- |
+| Mac | Apple M5, 16 GB memory |
+| macOS | 27.0 (build 26A428) |
+| Guest | Ubuntu 24.04 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), GNOME on Wayland, Mesa 25.2.8 |
+| Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer 1.3.0 |
+
+Not tested, so do not rely on it:
+
+- **Any other macOS version.** The package declares macOS 14 as its minimum and the code
+  guards the GPU device with an availability check for macOS 27, but the app has never been
+  run on anything but 27.0. GPU acceleration uses an API that only exists in macOS 27.
+- **Any other Mac**, including installing the disk image on a Mac without Homebrew or
+  developer tools. The bundle was only inspected (`otool -L`, `codesign --verify`) here.
+- **Ubuntu 26.04.** The New sheet offers it, marked "(untested)". Other distributions will
+  not work with the cloud-init setup as it is.
+- **Building with Xcode.**
+- **Use by hand since the manager was added.** That work was checked with the screen locked,
+  through logs, SSH and pictures rendered off screen. Clicking through the manager, typing
+  in a GPU-accelerated VM and the clipboard in a GPU-accelerated VM still need a person.
+  Before that, with the framework's display and a single VM, a person logged in, typed,
+  resized the window and heard the guest's sound on the Mac; the clipboard, the microphone
+  and shared folders were checked with commands over SSH. Details are in
+  [NOTES.md](NOTES.md).
+
 ## Install (no developer tools needed)
 
-`make dist` produces `build/UbuntuOnMac.dmg`. On the target Mac (Apple Silicon,
-macOS 14 or later; GPU acceleration needs macOS 27):
+`make dist` produces `build/UbuntuOnMac.dmg`. The intended steps on the target Mac (Apple
+Silicon; see above for what was tested) are:
 
 1. Open the disk image and drag the app to Applications.
 2. The app is signed ad hoc, not with a Developer ID, and is not notarized. macOS blocks the
@@ -51,8 +80,8 @@ Opening the app shows the list of virtual machines.
 
 Requirements:
 
-- Apple Silicon Mac, macOS 14 or later
-- Swift 5.9+ (Xcode or the Command Line Tools: `xcode-select --install`)
+- Apple Silicon Mac with macOS 27 (the only version tried)
+- Swift from the Command Line Tools (`xcode-select --install`); 6.4.2 was used
 - Build tools and libepoxy for virglrenderer, which backs the GPU device:
   `brew install libepoxy meson ninja pkgconf`. The first `make build` downloads
   virglrenderer 1.3.0, applies the patches in `patches/` and builds it into `vendor/`

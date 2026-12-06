@@ -33,7 +33,7 @@ extension InstanceSettings {
 
     static let releases: [(codename: String, title: String)] = [
         ("noble", "Ubuntu 24.04 LTS"),
-        ("resolute", "Ubuntu 26.04 LTS (untested)"),
+        ("resolute", "Ubuntu 26.04 LTS"),
     ]
 
     var releaseTitle: String {

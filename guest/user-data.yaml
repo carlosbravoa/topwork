@@ -41,7 +41,15 @@ write_files:
   - path: /usr/share/gdm/greeter/autostart/multipass-desktop-scale.desktop
     encoding: b64
     content: @@SCALE_AUTOSTART_B64@@
-  # Makes the microphone visible to PipeWire. See the file for why.
+  # Ubuntu 26.04 starts the helper from this user unit instead; see the unit file.
+  - path: /etc/systemd/user/multipass-desktop-scale.service
+    encoding: b64
+    content: @@SCALE_UNIT_B64@@
+  # Makes the microphone visible to PipeWire. See the files for why. WirePlumber 0.4
+  # (Ubuntu 24.04) reads the .lua file, 0.5 (Ubuntu 26.04) the .conf file.
+  - path: /etc/wireplumber/wireplumber.conf.d/51-multipass-desktop-audio.conf
+    encoding: b64
+    content: @@AUDIO_CONF_B64@@
   - path: /etc/wireplumber/main.lua.d/51-multipass-desktop-audio.lua
     encoding: b64
     content: @@AUDIO_RULE_B64@@
@@ -74,6 +82,7 @@ runcmd:
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
   - systemctl daemon-reload
+  - systemctl --global enable multipass-desktop-scale.service
   - systemctl enable --now multipass-desktop-agent.service
 
 power_state:

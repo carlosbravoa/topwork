@@ -129,6 +129,10 @@ struct ImagePreparer {
                 of: "@@SCALE_AUTOSTART_B64@@", with: try base64("multipass-desktop-scale.desktop"))
             .replacingOccurrences(
                 of: "@@AUDIO_RULE_B64@@", with: try base64("51-multipass-desktop-audio.lua"))
+            .replacingOccurrences(
+                of: "@@SCALE_UNIT_B64@@", with: try base64("multipass-desktop-scale.service"))
+            .replacingOccurrences(
+                of: "@@AUDIO_CONF_B64@@", with: try base64("51-multipass-desktop-audio.conf"))
             .replacingOccurrences(of: "@@AGENT_B64@@", with: try base64("multipass-desktop-agent.py"))
             .replacingOccurrences(
                 of: "@@AGENT_UNIT_B64@@", with: try base64("multipass-desktop-agent.service"))

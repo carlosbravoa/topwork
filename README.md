@@ -25,7 +25,8 @@ Everything in this README was run on one machine only:
 | --- | --- |
 | Mac | Apple M5, 16 GB memory |
 | macOS | 27.0 (build 26A428) |
-| Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME on Wayland, Mesa 25.2.8 |
+| Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME 46 on Wayland, Mesa 25.2.8 |
+| Guest | Ubuntu 26.04.1 LTS arm64 (the `resolute` cloud image, same setup), kernel 7.0.0-44-generic, GNOME 50 on Wayland, Mesa 26.2.4 |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer 1.3.0 |
 
 Not tested, so do not rely on it:
@@ -35,12 +36,14 @@ Not tested, so do not rely on it:
   run on anything but 27.0. GPU acceleration uses an API that only exists in macOS 27.
 - **Any other Mac**, including installing the disk image on a Mac without Homebrew or
   developer tools. The bundle was only inspected (`otool -L`, `codesign --verify`) here.
-- **Ubuntu 26.04.** The New sheet offers it, marked "(untested)". Other distributions will
-  not work with the cloud-init setup as it is.
+- **Other Ubuntu releases and other distributions.** The cloud-init setup is written for
+  24.04 and 26.04.
 - **Building with Xcode.**
 - **Use by hand since the manager was added.** That work was checked with the screen locked,
-  through logs, SSH and pictures rendered off screen. Clicking through the manager, typing
-  in a GPU-accelerated VM and the clipboard in a GPU-accelerated VM still need a person.
+  through logs, SSH and pictures rendered off screen. Clicking through the manager and
+  typing in a GPU-accelerated VM still need a person. On 26.04 nobody has logged in by hand
+  at all: install, login screen, desktop scale, OpenGL, clipboard, microphone device, shared
+  folder, resize and shutdown were checked with commands, with automatic login switched on.
   Before that, with the framework's display and a single VM, a person logged in, typed,
   resized the window and heard the guest's sound on the Mac; the clipboard, the microphone
   and shared folders were checked with commands over SSH. Details are in
@@ -67,9 +70,9 @@ Opening the app shows the list of virtual machines.
 
 - **New** (the + button): name, Ubuntu release, CPUs, memory, disk size, Retina display, GPU
   acceleration, and an optional folder of the Mac to share. The first start downloads the
-  Ubuntu 24.04 arm64 cloud image (about 600 MB, checksum verified, cached in
+  Ubuntu arm64 cloud image (24.04: about 600 MB, 26.04: about 900 MB; checksum verified, cached in
   `~/Library/Caches/UbuntuOnMac`), then installs the desktop in the guest and reboots.
-  That took about 13 minutes here; the window shows the text console meanwhile.
+  That took 10 to 13 minutes here; the window shows the text console meanwhile.
 - **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
   with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
   window or Shut Down asks the guest to shut down, and stops it by force after 30 seconds.
@@ -120,7 +123,7 @@ Aids for development and for testing without a screen:
 
 | Command | Effect |
 | --- | --- |
-| `<binary> --create <name> [folder]` | Creates an instance like the New sheet does |
+| `<binary> --create <name> [--release=noble\|resolute] [folder]` | Creates an instance like the New sheet does |
 | `<binary> --snapshot manager\|new\|<instance> <png>` | Renders a manager screen to a file |
 | `<binary> --convert-qcow2 <image> <raw>` | Runs the built-in qcow2 converter |
 | `kill -USR1 <VM pid>` | Writes the current frame to `frame.png` in the instance directory (GPU device only) |
@@ -220,7 +223,8 @@ instance directory.
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
-| `guest/51-multipass-desktop-audio.lua` | WirePlumber rule that exposes the microphone |
+| `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
+| `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |
 | `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |

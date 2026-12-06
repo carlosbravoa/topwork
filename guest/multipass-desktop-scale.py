@@ -5,7 +5,9 @@ The host resizes the virtual display whenever its window changes size. The displ
 physical size, so Mutter cannot detect a Retina panel and falls back to 100% on every change.
 This helper re-applies the wanted scale each time the monitor configuration changes.
 
-It runs in the user session and in the GDM greeter (see the .desktop file next to it).
+It runs in the user session and in the GDM greeter. Ubuntu 24.04 starts it from the .desktop
+file next to it, Ubuntu 26.04 from the systemd user unit; both are installed, so the helper
+claims a bus name and leaves if another copy already has it.
 """
 from gi.repository import Gio, GLib
 
@@ -13,6 +15,7 @@ SCALE_FILE = "/etc/multipass-desktop/scale"
 NAME = "org.gnome.Mutter.DisplayConfig"
 PATH = "/org/gnome/Mutter/DisplayConfig"
 TEMPORARY = 1
+INSTANCE_NAME = "com.example.UbuntuOnMac.DisplayScale"
 
 
 def wanted_scale():
@@ -58,6 +61,13 @@ def safely_apply(proxy):
 
 def main():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    # One copy per session: 4 is DO_NOT_QUEUE, and a reply of 1 means the name is now ours.
+    (reply,) = bus.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+        GLib.Variant("(su)", (INSTANCE_NAME, 4)), None, Gio.DBusCallFlags.NONE, -1, None,
+    ).unpack()
+    if reply != 1:
+        return
     proxy = Gio.DBusProxy.new_sync(bus, Gio.DBusProxyFlags.NONE, None, NAME, PATH, NAME, None)
 
     def on_signal(_proxy, _sender, signal, _params):

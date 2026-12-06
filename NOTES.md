@@ -502,6 +502,34 @@ Not verified: clicking through the manager by hand (it was only rendered to pict
 typing in an accelerated VM by hand, the clipboard in accelerated mode, and the
 progress display of the first start in a VM window.
 
+## Ubuntu 26.04
+
+Ubuntu 26.04.1 (kernel 7.0.0-44, GNOME 50, Mesa 26.2.4, WirePlumber 0.5.13) installs and
+runs with the same cloud-init setup after two changes. Checked on a fresh install of each
+release (`check2604`, `check2404`), unattended, with commands over SSH.
+
+**The scale helper was not started.** GNOME 50 runs the login screen and the session under
+systemd only, and the autostart entry (which carries `X-GNOME-Autostart-Phase`) is not
+started on the login screen any more; the login screen came up at 100% on a 2560x1600
+display. A systemd user unit wanted by `graphical-session.target` fixes that, on the login
+screen (user `gdm-greeter`) and after login. It does not help 24.04, whose login screen
+never reaches that target, so both the autostart entry and the unit are installed and the
+helper claims a bus name so that only one copy runs per session. Whether 26.04 would also
+start the autostart entry after login was not tested separately.
+
+**The microphone rule was ignored.** WirePlumber 0.5 dropped the Lua configuration. The
+same rule in the new format (`wireplumber.conf.d/…conf`) brings the capture device back.
+Only that the device appears was checked on 26.04, not a recording.
+
+Also checked on 26.04: the built-in qcow2 converter accepts the image, GPU acceleration
+(`virgl (Apple M5)`, OpenGL ES 3.0, glmark2-es2-wayland score 1172 for build, texture,
+shading and terrain), clipboard in both directions with GPU acceleration on (`pbcopy` to
+`xclip -o`, `xclip -i` to `pbpaste`), shared folder both ways, the display following the
+window (2560x1600 to 2000x1400, scale stays 2), the guest agent, and shutdown from the app
+in 4 s. The install took about 10 minutes.
+
+`neofetch` is not in the 26.04 archive; `fastfetch` is.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to
@@ -540,4 +568,4 @@ mode 0600). Acceptable for a PoC only.
 | Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
 | Does `VZVirtualMachineView` need the VM on the main queue? | No. In a one-off experiment (not in the repo) the VM was created with `VZVirtualMachine(configuration:queue:)` on a private queue and started from it; the view, attached on the main thread, showed the console of the copied Multipass instance. Input and resize were not tried that way. The PoC itself uses the main queue |
 | Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |
-| Does Ubuntu 26.04 behave the same? | Not tested. Set `"release"` in `config.json` to try |
+| Does Ubuntu 26.04 behave the same? | Yes, after two changes to the guest setup. See "Ubuntu 26.04" |

@@ -286,13 +286,20 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     exit(ok ? 0 : 1)
 }
 
-// Developer check: `--create <name> [shared folder]` does what the manager's New sheet does
+// Developer check: `--create <name> [--release=<codename>] [shared folder]` does what the manager's New sheet does
 // with its default values, starts the virtual machine through the helper app, and exits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
     let ok = MainActor.assumeIsolated { () -> Bool in
         let model = ManagerModel(polling: false)
         model.resetDraft()
-        model.draft.sharedFolders = Array(CommandLine.arguments.dropFirst(3))
+        // `--release=<codename>` picks the Ubuntu release; other arguments are shared folders.
+        for argument in CommandLine.arguments.dropFirst(3) {
+            if argument.hasPrefix("--release=") {
+                model.draft.release = String(argument.dropFirst("--release=".count))
+            } else {
+                model.draft.sharedFolders.append(argument)
+            }
+        }
         let created = model.create(name: CommandLine.arguments[2], settings: model.draft, start: true)
         if let message = model.errorMessage { log("Error: \(message)") }
         return created

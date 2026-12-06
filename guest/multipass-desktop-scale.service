@@ -1,0 +1,16 @@
+# systemd user unit: runs the display scale helper in graphical sessions. Ubuntu 26.04
+# (GNOME 50) does not start the .desktop autostart entry, on the login screen or after login;
+# Ubuntu 24.04's login screen does not reach graphical-session.target. So both are installed,
+# and the helper makes sure only one copy runs per session.
+[Unit]
+Description=Ubuntu on Mac display scale
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/multipass-desktop-scale
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

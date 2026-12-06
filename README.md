@@ -3,6 +3,10 @@
 A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
 shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 
+![Ubuntu 24.04 desktop in the app, with neofetch in a terminal](Docs/screenshot.png)
+
+*The guest display of a GPU-accelerated VM at 2560x1600, saved by the app.*
+
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu
 device. It started as a proof of concept for a Multipass desktop window ("Multipass Desktop
@@ -19,7 +23,7 @@ Everything in this README was run on one machine only:
 | --- | --- |
 | Mac | Apple M5, 16 GB memory |
 | macOS | 27.0 (build 26A428) |
-| Guest | Ubuntu 24.04 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), GNOME on Wayland, Mesa 25.2.8 |
+| Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME on Wayland, Mesa 25.2.8 |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer 1.3.0 |
 
 Not tested, so do not rely on it:

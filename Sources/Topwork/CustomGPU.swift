@@ -708,7 +708,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     }
     /// Work the render thread leaves for the device queue; run after each batch of commands.
     private var deviceQueueWork: [() -> Void] = []
-    private static let probeGLErrors = ProcessInfo.processInfo.environment["UBUNTU_ON_MAC_GL_PROBE"] != nil
+    private static let probeGLErrors = ProcessInfo.processInfo.environment["TOPWORK_GL_PROBE"] != nil
     private var blobMapCount = 0
     private var blobMisaligned = 0
 

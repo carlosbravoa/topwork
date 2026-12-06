@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.addItem(withTitle: "Hide", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        main.addItem(submenu: app, title: "Ubuntu on Mac")
+        main.addItem(submenu: app, title: "Topwork")
 
         let machine = NSMenu(title: "Virtual Machine")
         machine.addItem(withTitle: "Pause", action: #selector(togglePause(_:)), keyEquivalent: "")
@@ -243,7 +243,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         app.addItem(withTitle: "Hide", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        main.addItem(submenu: app, title: "Ubuntu on Mac")
+        main.addItem(submenu: app, title: "Topwork")
 
         let file = NSMenu(title: "File")
         file.addItem(

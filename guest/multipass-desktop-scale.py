@@ -15,7 +15,7 @@ SCALE_FILE = "/etc/multipass-desktop/scale"
 NAME = "org.gnome.Mutter.DisplayConfig"
 PATH = "/org/gnome/Mutter/DisplayConfig"
 TEMPORARY = 1
-INSTANCE_NAME = "com.example.UbuntuOnMac.DisplayScale"
+INSTANCE_NAME = "com.example.Topwork.DisplayScale"
 
 
 def wanted_scale():

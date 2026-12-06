@@ -1,8 +1,8 @@
-APP_NAME := UbuntuOnMac
+APP_NAME := Topwork
 APP      := build/$(APP_NAME).app
 BIN      := $(APP)/Contents/MacOS/$(APP_NAME)
 # Each running virtual machine is a process of this helper app, nested in the main app.
-HELPER   := $(APP)/Contents/Helpers/UbuntuOnMacVM.app
+HELPER   := $(APP)/Contents/Helpers/TopworkVM.app
 CONFIG   ?= release
 INSTANCE ?= default
 EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
@@ -61,9 +61,9 @@ run: build
 dist: build
 	rm -rf build/dist build/$(APP_NAME).dmg
 	mkdir -p build/dist
-	cp -R $(APP) "build/dist/Ubuntu on Mac.app"
+	cp -R $(APP) "build/dist/Topwork.app"
 	ln -s /Applications build/dist/Applications
-	hdiutil create -quiet -volname "Ubuntu on Mac" -srcfolder build/dist \
+	hdiutil create -quiet -volname "Topwork" -srcfolder build/dist \
 		-ov -format UDZO build/$(APP_NAME).dmg
 	rm -rf build/dist
 	@echo "Created build/$(APP_NAME).dmg"

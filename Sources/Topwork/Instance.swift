@@ -120,10 +120,17 @@ struct Instance {
         }
     }
 
-    static var supportDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("UbuntuOnMac", isDirectory: true)
-    }
+    static let supportDirectory: URL = {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = base.appendingPathComponent("Topwork", isDirectory: true)
+        // The app was called "Ubuntu on Mac" before. Virtual machines made then move over once.
+        let former = base.appendingPathComponent("UbuntuOnMac", isDirectory: true)
+        if !fm.fileExists(atPath: directory.path), fm.fileExists(atPath: former.path) {
+            try? fm.moveItem(at: former, to: directory)
+        }
+        return directory
+    }()
 
     /// Loads the instance, creating its directory and config file on first use.
     static func load(name: String) throws -> Instance {

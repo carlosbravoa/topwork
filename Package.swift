@@ -9,7 +9,7 @@ let virgl = "\(Context.packageDirectory)/vendor/virglrenderer"
 let epoxy = "/opt/homebrew/opt/libepoxy"
 
 let package = Package(
-    name: "UbuntuOnMac",
+    name: "Topwork",
     platforms: [.macOS(.v14)],
     targets: [
         .target(
@@ -31,9 +31,9 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "UbuntuOnMac",
+            name: "Topwork",
             dependencies: ["CVirgl"],
-            path: "Sources/UbuntuOnMac"
+            path: "Sources/Topwork"
         ),
     ]
 )

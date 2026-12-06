@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Ubuntu on Mac display scale
+Name=Topwork display scale
 Exec=/usr/local/bin/multipass-desktop-scale
 NoDisplay=true
 X-GNOME-Autostart-Phase=Applications

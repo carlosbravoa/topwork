@@ -469,7 +469,7 @@ Done after the GPU prototype, with the screen locked and nobody at the Mac, so t
 below are from logs, SSH and pictures rendered off screen, not from looking at windows.
 
 **Process model.** The app is the manager. Each VM is a process of a second app nested in
-the bundle (`Contents/Helpers/UbuntuOnMacVM.app`, same binary, its own bundle
+the bundle (`Contents/Helpers/TopworkVM.app`, same binary, its own bundle
 identifier), so a VM has its own Dock icon and outlives the manager. The manager finds
 running VMs through `vm.pid` and stops them with SIGTERM, which the VM process turns into a
 guest shutdown. Starting a VM that already runs brings its process forward and exits.
@@ -588,7 +588,7 @@ or another kernel. A 64 KB-page kernel was not tried.
   that does nothing). Without context types the guest fetches the capset before it has a
   context, so the error landed where nobody looked. With `VIRTIO_GPU_F_CONTEXT_INIT` it
   fetches it later, and the error landed in gnome-shell's context. `vg_fill_caps` now
-  clears the errors. `UBUNTU_ON_MAC_GL_PROBE=1` logs which device command leaves a GL
+  clears the errors. `TOPWORK_GL_PROBE=1` logs which device command leaves a GL
   error; that is how this was found.
 - **`VIRTIO_GPU_F_BLOB_ALIGNMENT` (bit 5) is offered**, with `blob_alignment` = 16384 in the
   device configuration (offset 16). Linux has the feature from 7.2 (checked in the kernel

@@ -27,7 +27,7 @@ root="/var/root/Library/Application Support/multipassd"
 src=$(find "$root" -type d -path "*/vault/instances/$src_name" 2>/dev/null | head -1)
 [ -n "$src" ] || die "no instance directory for '$src_name' under $root"
 
-dest="$home/Library/Application Support/UbuntuOnMac/$dest_name"
+dest="$home/Library/Application Support/Topwork/$dest_name"
 [ ! -e "$dest" ] || die "$dest already exists"
 mkdir -p "$dest"
 cp -Rc "$src" "$dest/multipass"

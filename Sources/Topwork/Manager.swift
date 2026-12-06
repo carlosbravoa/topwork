@@ -180,7 +180,7 @@ final class ManagerModel: ObservableObject {
 
 /// Starts a VM in its own process: the VM helper app inside this app's bundle.
 enum VMLauncher {
-    static let helperName = "UbuntuOnMacVM.app"
+    static let helperName = "TopworkVM.app"
 
     static var helperURL: URL? {
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(helperName)")

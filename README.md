@@ -1,4 +1,6 @@
-# Ubuntu on Mac
+# Topwork
+
+*Topworking is grafting a new variety onto an established tree.*
 
 A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
 shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
@@ -12,7 +14,7 @@ GPU through virgl.*
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu
 device. It started as a proof of concept for a Multipass desktop window ("Multipass Desktop
-PoC" in older notes and commits); it runs standalone and does not touch `multipassd`. The original spec is in
+PoC", later "Ubuntu on Mac", in older notes and commits); it runs standalone and does not touch `multipassd`. The original spec is in
 [Docs](Docs/Spec%20Multipass%20desktop%20window%20on%20macOS%20(PoC).md); findings are in
 [NOTES.md](NOTES.md), and the path to a `multipassd` integration is in the
 [integration note](Docs/Integration%20note.md).
@@ -52,14 +54,14 @@ Not tested, so do not rely on it:
 
 ## Install (no developer tools needed)
 
-`make dist` produces `build/UbuntuOnMac.dmg`. The intended steps on the target Mac (Apple
+`make dist` produces `build/Topwork.dmg`. The intended steps on the target Mac (Apple
 Silicon; see above for what was tested) are:
 
 1. Open the disk image and drag the app to Applications.
 2. The app is signed ad hoc, not with a Developer ID, and is not notarized. macOS blocks the
    first launch of a copy that was downloaded or sent over the network. Either open it once,
    then allow it under System Settings > Privacy & Security > "Open Anyway", or run
-   `xattr -dr com.apple.quarantine "/Applications/Ubuntu on Mac.app"`.
+   `xattr -dr com.apple.quarantine "/Applications/Topwork.app"`.
 
 The app carries everything it needs: the two libraries outside macOS it uses (libepoxy and
 MoltenVK) are inside the bundle, and qcow2 images are converted by the app itself. At run time it uses only
@@ -72,7 +74,7 @@ Opening the app shows the list of virtual machines.
 - **New** (the + button): name, Ubuntu release, CPUs, memory, disk size, Retina display, GPU
   acceleration, Vulkan (experimental, see below), and an optional folder of the Mac to share. The first start downloads the
   Ubuntu arm64 cloud image (24.04: about 600 MB, 26.04: about 900 MB; checksum verified, cached in
-  `~/Library/Caches/UbuntuOnMac`), then installs the desktop in the guest and reboots.
+  `~/Library/Caches/Topwork`), then installs the desktop in the guest and reboots.
   That took 10 to 13 minutes here; the window shows the text console meanwhile.
 - **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
   with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
@@ -102,10 +104,10 @@ Requirements:
 `qemu-img` is no longer needed.
 
 ```sh
-make build   # swift build, assemble build/UbuntuOnMac.app, sign ad hoc
+make build   # swift build, assemble build/Topwork.app, sign ad hoc
 make open    # build, then open the manager
 make run     # build, then run the default instance with logs in the terminal
-make dist    # build, then create build/UbuntuOnMac.dmg
+make dist    # build, then create build/Topwork.dmg
 make ssh     # open a shell in the running guest
 make ip      # print the guest's IP address
 make clean
@@ -113,7 +115,7 @@ make clean
 
 Use `INSTANCE=name` with `run`, `ssh` and `ip` to work with another instance.
 
-The bundle holds the manager and, in `Contents/Helpers/UbuntuOnMacVM.app`, the same
+The bundle holds the manager and, in `Contents/Helpers/TopworkVM.app`, the same
 binary as a second app. Started with an instance name it runs that VM; started with no
 argument it shows the manager. A VM started by the manager logs to `vm.log` in its instance
 directory and records its process in `vm.pid`.
@@ -142,7 +144,7 @@ multipass stop my-instance
 sudo scripts/copy-multipass-instance.sh my-instance      # creates the PoC instance mp-my-instance
 ```
 
-Then write `~/Library/Application Support/UbuntuOnMac/mp-my-instance/config.json`.
+Then write `~/Library/Application Support/Topwork/mp-my-instance/config.json`.
 Take the sizes and `mac_addr` from `multipass/multipassd-vm-instances.json` in that directory:
 
 ```json
@@ -160,7 +162,7 @@ and run `make run INSTANCE=mp-my-instance`. Do not run the copy and the original
 
 ## Instance state
 
-Each instance lives in `~/Library/Application Support/UbuntuOnMac/<instance>/`:
+Each instance lives in `~/Library/Application Support/Topwork/<instance>/`:
 
 | File | Content |
 | --- | --- |
@@ -236,16 +238,16 @@ instance directory.
 
 | Path | Purpose |
 | --- | --- |
-| `Sources/UbuntuOnMac/Instance.swift` | Instance directory and `config.json` |
-| `Sources/UbuntuOnMac/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
-| `Sources/UbuntuOnMac/Manager.swift` | Manager window (SwiftUI), instance list, starting and stopping VM processes |
-| `Sources/UbuntuOnMac/ImagePreparer.swift` | Image download, seed ISO |
-| `Sources/UbuntuOnMac/QCOW2.swift` | qcow2 to raw conversion |
-| `Sources/UbuntuOnMac/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
-| `Sources/UbuntuOnMac/CustomGPU.swift` | Prototype virtio-gpu device (2D and virgl) on the macOS 27 custom Virtio device API |
+| `Sources/Topwork/Instance.swift` | Instance directory and `config.json` |
+| `Sources/Topwork/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
+| `Sources/Topwork/Manager.swift` | Manager window (SwiftUI), instance list, starting and stopping VM processes |
+| `Sources/Topwork/ImagePreparer.swift` | Image download, seed ISO |
+| `Sources/Topwork/QCOW2.swift` | qcow2 to raw conversion |
+| `Sources/Topwork/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
+| `Sources/Topwork/CustomGPU.swift` | Prototype virtio-gpu device (2D and virgl) on the macOS 27 custom Virtio device API |
 | `Sources/CVirgl/` | C layer around virglrenderer and Apple's OpenGL, used by the prototype device |
-| `Sources/UbuntuOnMac/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
-| `Sources/UbuntuOnMac/main.swift` | Manager or VM mode, app delegates and menus |
+| `Sources/Topwork/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
+| `Sources/Topwork/main.swift` | Manager or VM mode, app delegates and menus |
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |

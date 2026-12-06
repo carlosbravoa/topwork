@@ -1,5 +1,5 @@
 [Unit]
-Description=Ubuntu on Mac guest agent
+Description=Topwork guest agent
 After=systemd-modules-load.service
 
 [Service]

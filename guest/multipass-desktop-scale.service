@@ -3,7 +3,7 @@
 # Ubuntu 24.04's login screen does not reach graphical-session.target. So both are installed,
 # and the helper makes sure only one copy runs per session.
 [Unit]
-Description=Ubuntu on Mac display scale
+Description=Topwork display scale
 PartOf=graphical-session.target
 After=graphical-session.target
 

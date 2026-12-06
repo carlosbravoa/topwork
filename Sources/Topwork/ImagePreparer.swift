@@ -10,8 +10,14 @@ struct ImagePreparer {
     private var fm: FileManager { .default }
 
     private var cacheDirectory: URL {
-        fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("UbuntuOnMac", isDirectory: true)
+        let base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let directory = base.appendingPathComponent("Topwork", isDirectory: true)
+        // Downloaded images from when the app was called "Ubuntu on Mac".
+        let former = base.appendingPathComponent("UbuntuOnMac", isDirectory: true)
+        if !fm.fileExists(atPath: directory.path), fm.fileExists(atPath: former.path) {
+            try? fm.moveItem(at: former, to: directory)
+        }
+        return directory
     }
 
     func prepare() async throws {

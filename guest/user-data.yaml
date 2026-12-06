@@ -85,8 +85,8 @@ runcmd:
   - |
     if [ "@@VULKAN@@" = "1" ]; then
       release=$(. /etc/os-release && echo "$VERSION_CODENAME")
-      printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s-proposed\nComponents: main restricted universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$release" > /etc/apt/sources.list.d/ubuntu-on-mac-proposed.sources
-      printf 'Package: *\nPin: release a=%s-proposed\nPin-Priority: 100\n' "$release" > /etc/apt/preferences.d/ubuntu-on-mac-proposed
+      printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s-proposed\nComponents: main restricted universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$release" > /etc/apt/sources.list.d/topwork-proposed.sources
+      printf 'Package: *\nPin: release a=%s-proposed\nPin-Priority: 100\n' "$release" > /etc/apt/preferences.d/topwork-proposed
       apt-get update
       DEBIAN_FRONTEND=noninteractive apt-get install -y -t "$release-proposed" "linux-image-generic-hwe-$(. /etc/os-release && echo "$VERSION_ID")-edge" vulkan-tools || true
     fi

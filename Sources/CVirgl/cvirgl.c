@@ -1,0 +1,225 @@
+#define GL_SILENCE_DEPRECATION
+#include "cvirgl.h"
+
+#include <OpenGL/OpenGL.h>
+#include <OpenGL/gl3.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <virglrenderer.h>
+
+// Same layout as virglrenderer's own definition, which is not in its public header.
+struct virgl_box {
+    uint32_t x, y, z;
+    uint32_t w, h, d;
+};
+
+static CGLPixelFormatObj pixel_format;
+// Never used by virglrenderer. All its contexts share objects with this one, so the scanout
+// texture can be read here without touching the state virglrenderer tracks.
+static CGLContextObj root_context;
+static bool fence_signalled;
+static uint32_t latest_fence;
+static char description[256];
+static int cookie;
+
+static virgl_renderer_gl_context create_context(
+    void *unused, int scanout, struct virgl_renderer_gl_ctx_param *param)
+{
+    // Apple's OpenGL stops at 4.1 core. virglrenderer asks for newer versions first.
+    if (param->major_ver > 4 || (param->major_ver == 4 && param->minor_ver > 1)) return NULL;
+    CGLContextObj context = NULL;
+    if (CGLCreateContext(pixel_format, root_context, &context) != kCGLNoError) return NULL;
+    return context;
+}
+
+static void destroy_context(void *unused, virgl_renderer_gl_context context)
+{
+    if (CGLGetCurrentContext() == context) CGLSetCurrentContext(NULL);
+    CGLDestroyContext(context);
+}
+
+static int make_current(void *unused, int scanout, virgl_renderer_gl_context context)
+{
+    // Contexts share textures. What one drew has to be flushed before another reads it.
+    if (CGLGetCurrentContext() && CGLGetCurrentContext() != context) glFlush();
+    return CGLSetCurrentContext(context) == kCGLNoError ? 0 : -1;
+}
+
+static void write_fence(void *unused, uint32_t fence)
+{
+    fence_signalled = true;
+    latest_fence = fence;
+}
+
+static struct virgl_renderer_callbacks callbacks = {
+    .version = 1,
+    .write_fence = write_fence,
+    .create_gl_context = create_context,
+    .destroy_gl_context = destroy_context,
+    .make_current = make_current,
+};
+
+int vg_init(void)
+{
+    CGLPixelFormatAttribute attributes[] = {
+        kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core,
+        kCGLPFAAccelerated,
+        kCGLPFAColorSize, (CGLPixelFormatAttribute)32,
+        kCGLPFADepthSize, (CGLPixelFormatAttribute)24,
+        (CGLPixelFormatAttribute)0,
+    };
+    GLint count = 0;
+    if (CGLChoosePixelFormat(attributes, &pixel_format, &count) != kCGLNoError) return -1;
+    if (CGLCreateContext(pixel_format, NULL, &root_context) != kCGLNoError) return -2;
+    int result = virgl_renderer_init(&cookie, 0, &callbacks);
+    if (result != 0) return result;
+    snprintf(description, sizeof description, "OpenGL %s, %s",
+        (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER));
+    return 0;
+}
+
+const char *vg_host_description(void) { return description; }
+
+void vg_reset(void)
+{
+    virgl_renderer_reset();
+    fence_signalled = false;
+}
+
+void vg_capset_info(uint32_t index, uint32_t *capset_id, uint32_t *max_version, uint32_t *max_size)
+{
+    // Index 0 is VIRGL (1), index 1 is VIRGL2 (2).
+    *capset_id = index + 1;
+    virgl_renderer_get_cap_set(*capset_id, max_version, max_size);
+}
+
+void vg_fill_caps(uint32_t capset_id, uint32_t version, void *buffer)
+{
+    virgl_renderer_fill_caps(capset_id, version, buffer);
+}
+
+int vg_resource_create(
+    uint32_t handle, uint32_t target, uint32_t format, uint32_t bind, uint32_t width,
+    uint32_t height, uint32_t depth, uint32_t array_size, uint32_t last_level,
+    uint32_t nr_samples, uint32_t flags)
+{
+    struct virgl_renderer_resource_create_args args = {
+        .handle = handle, .target = target, .format = format, .bind = bind,
+        .width = width, .height = height, .depth = depth, .array_size = array_size,
+        .last_level = last_level, .nr_samples = nr_samples, .flags = flags,
+    };
+    return virgl_renderer_resource_create(&args, NULL, 0);
+}
+
+void vg_detach(uint32_t handle)
+{
+    struct iovec *iov = NULL;
+    int count = 0;
+    virgl_renderer_resource_detach_iov(handle, &iov, &count);
+    free(iov);
+}
+
+void vg_resource_unref(uint32_t handle)
+{
+    vg_detach(handle);
+    virgl_renderer_resource_unref(handle);
+}
+
+int vg_attach(uint32_t handle, const struct iovec *iov, uint32_t count)
+{
+    // virglrenderer keeps the pointer and hands it back on detach.
+    struct iovec *copy = malloc(sizeof(struct iovec) * (count ? count : 1));
+    if (!copy) return -1;
+    memcpy(copy, iov, sizeof(struct iovec) * count);
+    int result = virgl_renderer_resource_attach_iov(handle, copy, count);
+    if (result != 0) free(copy);
+    return result;
+}
+
+int vg_transfer(
+    bool to_host, uint32_t handle, uint32_t ctx, uint32_t level, uint32_t stride,
+    uint32_t layer_stride, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h,
+    uint32_t d, uint64_t offset)
+{
+    struct virgl_box box = {x, y, z, w, h, d};
+    if (to_host) {
+        return virgl_renderer_transfer_write_iov(
+            handle, ctx, level, stride, layer_stride, &box, offset, NULL, 0);
+    }
+    return virgl_renderer_transfer_read_iov(
+        handle, ctx, level, stride, layer_stride, &box, offset, NULL, 0);
+}
+
+int vg_ctx_create(uint32_t ctx, uint32_t name_length, const char *name)
+{
+    return virgl_renderer_context_create(ctx, name_length, name);
+}
+
+void vg_ctx_destroy(uint32_t ctx) { virgl_renderer_context_destroy(ctx); }
+void vg_ctx_attach(uint32_t ctx, uint32_t handle) { virgl_renderer_ctx_attach_resource(ctx, handle); }
+void vg_ctx_detach(uint32_t ctx, uint32_t handle) { virgl_renderer_ctx_detach_resource(ctx, handle); }
+
+int vg_submit(void *buffer, uint32_t ctx, uint32_t word_count)
+{
+    return virgl_renderer_submit_cmd(buffer, ctx, word_count);
+}
+
+int vg_create_fence(uint32_t fence, uint32_t ctx) { return virgl_renderer_create_fence(fence, ctx); }
+
+bool vg_poll(uint32_t *fence)
+{
+    virgl_renderer_poll();
+    if (!fence_signalled) return false;
+    fence_signalled = false;
+    *fence = latest_fence;
+    return true;
+}
+
+int vg_read_resource(uint32_t handle, uint32_t width, uint32_t height, void *out)
+{
+    struct virgl_renderer_resource_info info;
+    if (virgl_renderer_resource_get_info(handle, &info) != 0) return -1;
+    if (info.tex_id == 0 || info.width != width || info.height != height) return -2;
+
+    if (CGLGetCurrentContext()) glFlush();
+    CGLSetCurrentContext(root_context);
+
+    static GLuint framebuffer;
+    if (!framebuffer) glGenFramebuffers(1, &framebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, info.tex_id, 0);
+    int result = 0;
+    if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        glPixelStorei(GL_PACK_ALIGNMENT, 4);
+        glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, out);
+        // Flag 1 is Y_0_TOP. Found by test: those resources come out of glReadPixels bottom
+        // row first, so their rows are swapped. The guest's scanout buffers have the flag.
+        if (info.flags & 1) {
+            size_t row = (size_t)width * 4;
+            uint8_t *scratch = malloc(row);
+            uint8_t *pixels = out;
+            for (uint32_t y = 0; scratch && y < height / 2; y++) {
+                uint8_t *top = pixels + y * row;
+                uint8_t *bottom = pixels + (height - 1 - y) * row;
+                memcpy(scratch, top, row);
+                memcpy(top, bottom, row);
+                memcpy(bottom, scratch, row);
+            }
+            free(scratch);
+        }
+    } else {
+        result = -3;
+    }
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+
+    // Hands the thread back to a context virglrenderer knows about.
+    virgl_renderer_force_ctx_0();
+    return result;
+}
+
+void *vg_cursor(uint32_t handle, uint32_t *width, uint32_t *height)
+{
+    return virgl_renderer_get_cursor_data(handle, width, height);
+}

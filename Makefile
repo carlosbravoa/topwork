@@ -6,7 +6,14 @@ INSTANCE ?= default
 
 .PHONY: build run ip ssh clean
 
-build:
+VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
+
+# Patched virglrenderer for the prototype GPU device. Built once.
+$(VIRGL): scripts/build-virglrenderer.sh $(wildcard patches/virglrenderer-*.patch)
+	rm -rf vendor/build/virglrenderer-*
+	scripts/build-virglrenderer.sh
+
+build: $(VIRGL)
 	swift build -c $(CONFIG)
 	rm -rf $(APP)
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources

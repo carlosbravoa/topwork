@@ -33,6 +33,15 @@ struct InstanceSettings: Codable {
     /// false: one guest pixel per point, stretched by the host. Softer, but a quarter of the
     /// pixels to render and no help needed from the guest.
     var retina = true
+    /// Prototype: adds a second, app-implemented virtio-gpu device and shows it in its own
+    /// window. Needs macOS 27.
+    var customGPU = false
+    /// Prototype: with `customGPU`, shows the app's device in the main window instead of the
+    /// framework's display. The framework's display stays attached, because input depends on
+    /// it; the guest has to ignore it (kernel parameter `video=Virtual-1:d`).
+    var customGPUOnly = false
+    /// Prototype: with `customGPU`, offers OpenGL acceleration (virgl) to the guest.
+    var customGPU3D = false
 
     init() {}
 
@@ -47,6 +56,9 @@ struct InstanceSettings: Codable {
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
+        customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU
+        customGPUOnly = try c.decodeIfPresent(Bool.self, forKey: .customGPUOnly) ?? customGPUOnly
+        customGPU3D = try c.decodeIfPresent(Bool.self, forKey: .customGPU3D) ?? customGPU3D
     }
 }
 

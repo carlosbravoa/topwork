@@ -13,6 +13,9 @@ It runs standalone, next to Multipass, and does not touch `multipassd`. The spec
 - Apple Silicon Mac, macOS 14 or later
 - Swift 5.9+ (Xcode or the Command Line Tools: `xcode-select --install`)
 - `qemu-img`, to convert the Ubuntu cloud image: `brew install qemu`
+- Build tools and libepoxy for virglrenderer, which backs the prototype GPU device:
+  `brew install libepoxy meson ninja pkgconf`. The first `make build` downloads
+  virglrenderer 1.3.0, applies the patches in `patches/` and builds it into `vendor/`
 - An SSH public key in `~/.ssh` (optional, for `make ssh`): `ssh-keygen -t ed25519`
 
 ## Usage
@@ -95,9 +98,18 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
   "seedPath": "/path/to/cloud-init.iso",
   "sharedFolders": ["~/Projects"],
   "retina": true,
+  "customGPU": false,
+  "customGPUOnly": false,
+  "customGPU3D": false,
   "macAddress": "generated on first run"
 }
 ```
+
+`customGPU: true` (macOS 27) adds a prototype virtio-gpu device implemented by the app and
+shows it in a second window. With `customGPUOnly: true` as well, it is shown in the
+main window instead, fixed at 1920x1200; the guest then needs the kernel parameter
+`video=Virtual-1:d` so it ignores the framework's display, which stays attached for input. `customGPU3D: true` adds OpenGL acceleration for the
+guest through virglrenderer. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The
@@ -115,11 +127,14 @@ instance directory.
 | `Sources/MultipassDesktopPoC/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
 | `Sources/MultipassDesktopPoC/ImagePreparer.swift` | Image download, raw conversion, seed ISO |
 | `Sources/MultipassDesktopPoC/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
+| `Sources/MultipassDesktopPoC/CustomGPU.swift` | Prototype virtio-gpu device (2D and virgl) on the macOS 27 custom Virtio device API |
+| `Sources/CVirgl/` | C layer around virglrenderer and Apple's OpenGL, used by the prototype device |
 | `Sources/MultipassDesktopPoC/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
 | `Sources/MultipassDesktopPoC/main.swift` | App delegate and menu |
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
 | `guest/51-multipass-desktop-audio.lua` | WirePlumber rule that exposes the microphone |
-| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh` |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh` |
+| `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` and the `com.apple.security.virtualization` entitlement |

@@ -346,6 +346,123 @@ delivers the guest fixes that the `default` instance had received by hand.
 Not checked on `fresh`: logging in, and the scale helper inside a user session.
 `gnome-initial-setup` is removed but its configuration files remain (`rc` state).
 
+## Prototype: a virtio-gpu device implemented by the app
+
+macOS 27 added an API for Virtio devices implemented by the host app
+(`VZCustomVirtioDeviceConfiguration` and related classes). The public headers still have no 3D
+acceleration for Linux guests, so this API is the only route to it on the Apple engine.
+`CustomGPU.swift` is a first step on that route: a virtio-gpu device with the 2D command set
+only, where the guest still renders in software, plus an accelerated mode described below.
+
+Tested on macOS 27.0 with the `fresh` instance (Ubuntu 24.04), settings `customGPU` and
+`customGPUOnly`:
+
+- The stock Linux `virtio_gpu` driver binds to the device (`Initialized virtio_gpu` in
+  `dmesg`). No extra entitlement was needed. The EFI firmware also drives it during boot.
+- Next to the framework's device it shows up as a second card (`card1`), and GDM treats it as
+  a second monitor.
+- With `customGPUOnly`, the boot console and the GDM login screen are drawn in the main
+  window from the frames the app receives, cursor included.
+- Input needs the framework's display. With no `VZVirtioGraphicsDeviceConfiguration` in the
+  VM, `VZVirtualMachineView` forwarded nothing: 0 bytes on the guest's keyboard and pointer
+  event devices during test clicks and keystrokes, with the view at alpha 0 on top and also
+  fully visible underneath. With the framework display attached, the same test gave 288 and
+  3048 bytes. An earlier note here that the pointer worked was wrong: the arrow seen in the
+  screenshots came from the test tooling.
+- So the framework display stays attached as the input channel, the app's frame view sits
+  on top of `VZVirtualMachineView` and passes mouse events through, and the guest is told to
+  ignore the framework display with the kernel parameter `video=Virtual-1:d` (set by hand
+  on the test instance, in `/etc/default/grub.d/99-custom-gpu.cfg`). In that setup a click
+  on the login screen selected the user, and the pointer was in the right place.
+
+Keyboard events were then confirmed the same way (288 bytes for two test keystrokes). A
+logged-in session was tested with automatic login. Typing real text by hand is not verified.
+
+Missing in the prototype: resize (the display is fixed at 1920x1200), EDID, pause and
+save/restore handling.
+
+The API has limits for other device types: there is no callback for guest writes to the
+device configuration, so a device that depends on them (virtio-input, for one) cannot be
+built this way. That is why input still goes through the framework's view and display.
+
+### OpenGL acceleration (virgl)
+
+With `customGPU3D` the device also offers the virgl feature and two capsets. The guest's Mesa
+then sends OpenGL command streams instead of pixels, and
+[virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (open source) replays
+them on the Mac's GPU. It is built from source by `scripts/build-virglrenderer.sh` with the
+patches in `patches/`; the Homebrew build fails on some shaders (below). `Sources/CVirgl` is a small C layer around it; the
+command handling follows QEMU's `virtio-gpu-virgl.c`.
+
+How it fits together:
+
+- virglrenderer runs on Apple's own OpenGL (4.1 core, which is a layer over Metal). The app
+  gives it CGL contexts through its callbacks. No ANGLE, no Mesa on the host.
+- OpenGL contexts belong to a thread, and the framework calls the device on a dispatch queue,
+  so all the work is passed to one fixed thread.
+- Commands that carry a fence are answered only when the GPU has caught up. A 2 ms timer
+  polls virglrenderer while any are waiting.
+- A frame is shown by reading the scanout texture back (`glReadPixels`) in a separate context
+  that shares objects with virglrenderer's, then handing a `CGImage` to the layer.
+
+Measured on macOS 27.0, Apple M5, guest Ubuntu 24.04 with Mesa 25.2.8, display 1920x1200:
+
+- `eglinfo`: renderer `virgl (Apple M5)`, OpenGL ES 3.0, OpenGL 2.1 compatibility profile.
+- GNOME Shell (Wayland) starts on it and draws the login screen and the desktop correctly.
+- `glmark2-es2-wayland`, 800x600, full default run, accelerated against software
+  (`LIBGL_ALWAYS_SOFTWARE=1`, llvmpipe on 4 cores; the compositor stays accelerated). All
+  33 scenes ran in both. A selection:
+
+  | Scene | virgl | llvmpipe |
+  | --- | --- | --- |
+  | build | 1234 FPS | 1052 FPS |
+  | texture (linear) | 1261 FPS | 1585 FPS |
+  | shading (phong) | 1225 FPS | 441 FPS |
+  | bump (high-poly) | 1187 FPS | 258 FPS |
+  | desktop (blur) | 859 FPS | 147 FPS |
+  | jellyfish | 1214 FPS | 264 FPS |
+  | terrain | 271 FPS | 15 FPS |
+  | refract | 952 FPS | 44 FPS |
+  | **Score** | **1132** | **662** |
+
+- Idle desktop: the app and the VM process stay under 1% host CPU.
+- App memory went from 155 MB at start to about 550 MB after two full benchmark runs, then
+  held (563 MB after two more short runs). Most of it is GPU memory and malloc.
+- The 2D mode still works after these changes (checked with a logged-in session).
+
+Two problems found and fixed on the way:
+
+- Shaders that set the `gl_FragCoord` origin failed to compile, because virglrenderer
+  required `GL_ARB_fragment_coord_conventions`, which Apple's OpenGL does not list although
+  GLSL 1.50 has the feature. After that the guest program's context was in error and every
+  draw failed. `patches/virglrenderer-0001-apple-fragcoord-layout.patch` drops the
+  requirement when the extension is missing.
+- Frame rates fell to 20-130 FPS once the Mac's screen was locked. Fenced commands were
+  answered from a 2 ms timer, and the system delayed it. Fences are now also checked after
+  every batch of commands, the timer is strict with no leeway, and the app holds a
+  latency-critical activity so App Nap leaves it alone.
+
+Known problems:
+
+- The guest gets OpenGL ES 3.0 and desktop OpenGL 2.1 only. Apple's OpenGL stops at 4.1 and
+  is deprecated. No Vulkan.
+- Xwayland reports context errors (`vrend_clear_surface: Illegal surface`, GL error 1280) and
+  the guest kernel logs a few failed commands (`response 0x1200`) at session start. No visible
+  effect was seen.
+- Nothing paces the guest: under load it presents several hundred frames per second, each one
+  read back and copied. A zero-copy path (IOSurface) and frame pacing are not done.
+- `sudo poweroff` from a logged-in session sometimes did not finish in 60 s (twice, once in
+  each mode); other times it took 4 s. This looks like the shutdown problem noted above for
+  the stock device, not something the prototype adds, but that is not confirmed.
+- The guest can send any command stream to virglrenderer in the app's process. That is not
+  a security boundary.
+
+State of the `fresh` test instance: automatic login is on (`/etc/gdm3/custom.conf`), the
+kernel parameter `video=Virtual-1:d` is set, and `mesa-utils` and `glmark2` are installed.
+
+Debugging aid: `kill -USR1 <pid of the app>` writes the current frame to `frame.png` in the
+instance directory. It works when the screen is locked and the window cannot be captured.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to
@@ -380,7 +497,7 @@ mode 0600). Acceptable for a PoC only.
 | Question | Status |
 | --- | --- |
 | Clipboard under GNOME Wayland or only Xorg? | Works under Wayland, through Xwayland. See milestone 3 |
-| Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. No search was made yet for an API on macOS 27 that adds acceleration for Linux guests |
+| Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. The macOS 27.2 SDK has no acceleration API for Linux guests; see the virtio-gpu prototype |
 | Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
 | Does `VZVirtualMachineView` need the VM on the main queue? | No. In a one-off experiment (not in the repo) the VM was created with `VZVirtualMachine(configuration:queue:)` on a private queue and started from it; the view, attached on the main thread, showed the console of the copied Multipass instance. Input and resize were not tried that way. The PoC itself uses the main queue |
 | Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |

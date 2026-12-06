@@ -102,6 +102,34 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         }
     }
 
+    // MARK: Prototype GPU
+
+    /// Shows the frames of the app's own GPU device in this window. The framework's view stays
+    /// underneath and keeps the events, because it is the only way to send keyboard and
+    /// pointer events to the guest.
+    @available(macOS 27.0, *)
+    func showFrames(from gpu: CustomGPU) {
+        guard let content = window.contentView else { return }
+        let frameView = PassThroughView()
+        frameView.wantsLayer = true
+        frameView.layer?.backgroundColor = NSColor.black.cgColor
+        frameView.layer?.contentsGravity = .resizeAspect
+        frameView.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(frameView, positioned: .above, relativeTo: vmView)
+        NSLayoutConstraint.activate([
+            frameView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            frameView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            frameView.topAnchor.constraint(equalTo: content.topAnchor),
+            frameView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        gpu.onFrame = { [weak frameView] image in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            frameView?.layer?.contents = image
+            CATransaction.commit()
+        }
+    }
+
     var isRunning: Bool {
         guard let vm else { return false }
         return vm.state != .stopped && vm.state != .error
@@ -259,4 +287,9 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         log("VM stopped with error: \(error.localizedDescription)")
         reportStopped()
     }
+}
+
+/// A view that draws but never takes mouse events, so they reach the view underneath.
+private final class PassThroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

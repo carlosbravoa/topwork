@@ -3,3 +3,4 @@
 build/
 multipass/
 *.xcuserstate
+vendor/

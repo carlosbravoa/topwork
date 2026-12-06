@@ -9,7 +9,9 @@ enum VMConfig {
     static let shareTag = "hostshare"
     static let initialDisplaySize = (width: 1920, height: 1200)
 
-    static func build(for instance: Instance) throws -> VZVirtualMachineConfiguration {
+    static func build(
+        for instance: Instance, customDevices: [NSObject] = []
+    ) throws -> VZVirtualMachineConfiguration {
         let settings = instance.settings
         let config = VZVirtualMachineConfiguration()
 
@@ -50,6 +52,8 @@ enum VMConfig {
                 widthInPixels: initialDisplaySize.width,
                 heightInPixels: initialDisplaySize.height)
         ]
+        // Kept even when the app's own GPU is the display: without a framework display,
+        // VZVirtualMachineView forwards no keyboard or pointer events (see NOTES.md).
         config.graphicsDevices = [graphics]
 
         // Input
@@ -105,6 +109,13 @@ enum VMConfig {
         // Misc
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
+
+        // Prototype devices implemented by the app
+        if #available(macOS 27.0, *) {
+            config.customVirtioDevices = customDevices.compactMap {
+                $0 as? VZCustomVirtioDeviceConfiguration
+            }
+        }
 
         try config.validate()
         return config

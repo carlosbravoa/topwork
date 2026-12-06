@@ -6,6 +6,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
+    /// Keeps App Nap away: a VM has to keep its timing when the window is hidden or the
+    /// screen is locked.
+    private let activity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: "Running a virtual machine")
+    /// Keeps the prototype GPU and its window alive.
+    private var customGPUObjects: [Any] = []
 
     init(instanceName: String) {
         self.instanceName = instanceName
@@ -35,8 +42,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     log(text)
                     DispatchQueue.main.async { window.setStatus(text) }
                 }.prepare()
+                var customDevices: [NSObject] = []
+                if instance.settings.customGPU {
+                    if #available(macOS 27.0, *) {
+                        let gpu = CustomGPU(
+                            width: VMConfig.initialDisplaySize.width,
+                            height: VMConfig.initialDisplaySize.height,
+                            accelerated: instance.settings.customGPU3D)
+                        customDevices.append(gpu.makeConfiguration())
+                        // `kill -USR1 <pid>` saves the current frame in the instance directory.
+                        let frameURL = instance.directory.appendingPathComponent("frame.png")
+                        signal(SIGUSR1, SIG_IGN)
+                        let dump = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+                        dump.setEventHandler {
+                            log(gpu.saveLastFrame(to: frameURL)
+                                ? "Custom GPU: frame saved to \(frameURL.path)"
+                                : "Custom GPU: no frame to save")
+                        }
+                        dump.resume()
+                        signalSources.append(dump)
+                        if instance.settings.customGPUOnly {
+                            vmWindow.showFrames(from: gpu)
+                            customGPUObjects = [gpu]
+                        } else {
+                            let gpuWindow = CustomGPUWindow(
+                                title: "Custom virtio-gpu — \(instanceName)", gpu: gpu)
+                            gpuWindow.show()
+                            customGPUObjects = [gpu, gpuWindow]
+                        }
+                    } else {
+                        log("customGPU needs macOS 27; ignored")
+                    }
+                }
                 vmWindow.start(
-                    with: try VMConfig.build(for: instance), retina: instance.settings.retina)
+                    with: try VMConfig.build(for: instance, customDevices: customDevices),
+                    retina: instance.settings.retina)
             } catch {
                 log("Error: \(error.localizedDescription)")
                 vmWindow.setStatus(error.localizedDescription)

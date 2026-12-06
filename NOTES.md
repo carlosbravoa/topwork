@@ -662,6 +662,29 @@ its dependencies are still installed on the development Mac.
 Test VMs: `vk2604` (created with the option, automatic login on) and `check2604` (the spike
 VM: kernel 7.3 added by hand, the old patched driver still in `/opt/venus16k`).
 
+## Empty Firefox and GTK 4 windows (OpenGL ES 3.0)
+
+Reported by the user on 0.1.0: Firefox showed no working window. Reproduced from frame
+dumps on both releases: the Firefox window was transparent with a few white rectangles on
+a 512-pixel grid, and Ptyxis (GTK 4) was invisible unless started with `GSK_RENDERER=cairo`.
+glmark2 (OpenGL 2.1) and software-drawn windows were fine, and the device and virglrenderer
+logged no errors, with `TOPWORK_GL_PROBE=1` too.
+
+What the broken programs share is OpenGL ES 3.0. virglrenderer reports GLSL level 410 on
+Apple's OpenGL 4.1, so the guest offers ES 3.0 and OpenGL 3+ core next to OpenGL 2.1
+compatibility. Firefox's snap carries its own Mesa (26.0.3), which is why 24.04 had it as
+well. With `MESA_GLES_VERSION_OVERRIDE=2.0` in the guest Firefox drew correctly.
+
+Fix: `vg_fill_caps` sets the GLSL level in the capset to 120, so every guest is offered
+OpenGL 2.1 and ES 2.0 only, with no change in the guest. Checked after the change: Firefox
+on 24.04 and 26.04 and Ptyxis on 26.04 draw correctly; glmark2 is as fast as before (1308
+on three scenes). `TOPWORK_GL_FULL=1` in the VM process's environment lifts the limit.
+
+Not found: which ES 3.0 feature comes out empty (instancing, integer or float data
+textures and framebuffer blits are the suspects), and whether virglrenderer 1.3.0 had the
+same problem or it came with the move to the main branch. On 24.04 the device counted 4
+failed commands while Firefox ran; not looked into.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

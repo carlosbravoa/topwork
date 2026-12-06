@@ -99,8 +99,10 @@ Planned, not started:
    people working on web apps and similar, configurable per VM in the manager window.
    Today the guest is only reachable at its own address on the Mac's private NAT network
    (`make ip` prints it).
-2. **Firefox does not show a working window on Ubuntu 26.04** with GPU acceleration, with
-   or without the Vulkan option. Reported, not yet fixed.
+2. **OpenGL above 2.1 in the guest.** Programs that drew through OpenGL ES 3.0 or OpenGL 3+
+   core contexts (Firefox, GTK 4 apps) showed empty windows, so the app now offers the
+   guest only OpenGL 2.1 and OpenGL ES 2.0, where everything tried works. Finding why the
+   newer contexts come out empty on Apple's OpenGL would lift that limit.
 3. **More Vulkan testing.** Only `vulkaninfo` and `vkcube` have been run so far.
 
 ## Building

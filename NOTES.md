@@ -435,7 +435,7 @@ Two problems found and fixed on the way:
 - Shaders that set the `gl_FragCoord` origin failed to compile, because virglrenderer
   required `GL_ARB_fragment_coord_conventions`, which Apple's OpenGL does not list although
   GLSL 1.50 has the feature. After that the guest program's context was in error and every
-  draw failed. `patches/virglrenderer-0001-apple-fragcoord-layout.patch` drops the
+  draw failed. `patches/virglrenderer-0001-apple-opengl.patch` drops the
   requirement when the extension is missing.
 - Frame rates fell to 20-130 FPS once the Mac's screen was locked. Fenced commands were
   answered from a 2 ms timer, and the system delayed it. Fences are now also checked after
@@ -675,15 +675,57 @@ Apple's OpenGL 4.1, so the guest offers ES 3.0 and OpenGL 3+ core next to OpenGL
 compatibility. Firefox's snap carries its own Mesa (26.0.3), which is why 24.04 had it as
 well. With `MESA_GLES_VERSION_OVERRIDE=2.0` in the guest Firefox drew correctly.
 
-Fix: `vg_fill_caps` sets the GLSL level in the capset to 120, so every guest is offered
+First fix (0.1.0 plus one commit): `vg_fill_caps` set the GLSL level in the capset to 120, so every guest was offered
 OpenGL 2.1 and ES 2.0 only, with no change in the guest. Checked after the change: Firefox
 on 24.04 and 26.04 and Ptyxis on 26.04 draw correctly; glmark2 is as fast as before (1308
-on three scenes). `TOPWORK_GL_FULL=1` in the VM process's environment lifts the limit.
+on three scenes).
 
-Not found: which ES 3.0 feature comes out empty (instancing, integer or float data
-textures and framebuffer blits are the suspects), and whether virglrenderer 1.3.0 had the
-same problem or it came with the move to the main branch. On 24.04 the device counted 4
-failed commands while Firefox ran; not looked into.
+That limit was a stopgap and is gone (2026-12-06). There were three separate faults, all
+in how virglrenderer drives Apple's OpenGL, and `patches/virglrenderer-0001-apple-opengl.patch`
+now fixes each one:
+
+1. **Shaders did not compile.** For ES 3.0 and newer guests virglrenderer writes host
+   shaders as `#version 140` plus `#extension GL_ARB_uniform_buffer_object : require` and
+   the like. Apple's compiler rejects an `#extension` line for anything it does not list,
+   and it lists nothing that is already part of its core version. On such a host the patch
+   writes the host's own GLSL version and leaves out extensions the host does not list.
+   This alone made GTK 4 windows draw.
+2. **Integer vertex attributes arrived as garbage.** virglrenderer declares an integer
+   attribute as an integer in the host shader only when the host's vendor string is "ARM",
+   and only records which attributes are integers on hosts with vertex attribute binding
+   (OpenGL 4.3). Elsewhere it sets the attribute up with `glVertexAttribIPointer` but
+   declares a float input and reads the bits back; Mesa and others let that through,
+   Apple does not. Firefox's WebRender passes every primitive's data address as an integer
+   attribute, so each lookup missed and the page came out empty while its debug overlay,
+   which does not use them, drew fine. The patch records the integer masks without
+   attribute binding and turns integer inputs on for Apple.
+3. **Ending a paused transform feedback with no program bound crashes inside Apple's
+   OpenGL** (`glEndTransformFeedback_Exec`, null read at 0x40), which took the VM process
+   down. It happens when the guest destroys a stream output target. The patch skips the
+   call when no program is current.
+
+Found with a 200-line ES 3.0 program in the guest that draws into a framebuffer object on
+a surfaceless EGL display and reads one pixel back per feature; 23 probes pass now.
+
+Checked with the default build on `check2404`, `check2604` and `vk2604`: desktop, Firefox
+with hardware WebRender and a WebGL 2 page, Ptyxis, glmark2 (1186, 1310, 1418 on three
+scenes), `vkcube` on the Vulkan VM. The 141 ES 3 tests of piglit: 36 pass, 2 fail
+(`varying-struct-centroid`, `nv_read_depth`), the rest are skipped.
+
+`TOPWORK_GL_LEGACY=1` in the VM process's environment holds the guest at OpenGL 2.1 and
+ES 2.0 again, to tell an ES 3.0 problem from another one.
+
+What is not delivered:
+
+- **Desktop OpenGL above 2.1.** The guest's Mesa offers no OpenGL 3+ core context on this
+  host, only the 2.1 compatibility one. Not looked into further.
+- **A guest program can take its VM down by hanging the Mac's GPU.** Piglit's whole `gpu`
+  profile did, a few thousand tests in: Metal reported "Caused GPU Hang Error" and Apple's
+  OpenGL called `abort()` from its completion handler. Which test it was is not known (the
+  results were in the guest's `/tmp`). No ordinary program did this. Only drawing in a
+  process of its own would contain it.
+- On 24.04 Xwayland still logs `vrend_clear_surface: Illegal surface 0` at session start,
+  with no visible effect.
 
 ## Findings
 

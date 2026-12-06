@@ -148,14 +148,11 @@ void vg_fill_caps(uint32_t capset_id, uint32_t version, void *buffer)
     // after every guest command and then refuses that context for good, so with context types
     // (where the guest asks for the capset after its contexts exist) the desktop went black.
     if (CGLGetCurrentContext()) while (glGetError() != GL_NO_ERROR) {}
-    // virglrenderer reports GLSL level 410 on Apple's OpenGL 4.1, and the guest then offers
-    // OpenGL ES 3.0 and OpenGL 3+ core contexts. What programs draw through those comes out
-    // empty here (Firefox and GTK 4 windows were invisible; cause not found), while
-    // OpenGL 2.1 and ES 2.0 work. So the level is held at 120, which makes the guest offer
-    // only those two. TOPWORK_GL_FULL=1 lifts the limit, to work on the real problem.
-    // glsl_level is the field of struct virgl_caps_v1 after max_version, four format masks
-    // of 16 words each, and one word of flags: word 66.
-    if ((capset_id == 1 || capset_id == 2) && !getenv("TOPWORK_GL_FULL"))
+    // TOPWORK_GL_LEGACY=1 holds the guest at OpenGL 2.1 and ES 2.0, to tell a problem in
+    // ES 3.0 from one elsewhere. It lowers the GLSL level the guest sees to 120; glsl_level
+    // is the field of struct virgl_caps_v1 after max_version, four format masks of 16 words
+    // each, and one word of flags: word 66.
+    if ((capset_id == 1 || capset_id == 2) && getenv("TOPWORK_GL_LEGACY"))
         ((uint32_t *)buffer)[66] = 120;
 }
 

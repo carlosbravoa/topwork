@@ -1,0 +1,108 @@
+diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
+index 760813ad..a96b1793 100644
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -2444,7 +2444,15 @@ static void vrend_destroy_so_target_object(void *obj_ptr)
+             if (obj->xfb_state == XFB_STATE_PAUSED) {
+                   if (has_feature(feat_transform_feedback2))
+                      glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, obj->id);
+-                  glEndTransformFeedback();
++                  /* Apple's OpenGL dereferences the current program here,
++                   * and there may be none left by now. Without the call the
++                   * object is deleted while paused, which only leaks it. */
++                  GLint current_program = 0;
++                  glGetIntegerv(GL_CURRENT_PROGRAM, &current_program);
++                  if (getenv("TOPWORK_GL_PROBE"))
++                     fprintf(stderr, "end paused transform feedback, program %d\n", current_program);
++                  if (current_program)
++                     glEndTransformFeedback();
+                if (sub_ctx->current_so && has_feature(feat_transform_feedback2))
+                   glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, sub_ctx->current_so->id);
+             }
+@@ -3420,6 +3428,13 @@ int vrend_create_vertex_elements_state(struct vrend_context *ctx,
+ 
+       if (desc->nr_channels == 4 && desc->swizzle[0] == PIPE_SWIZZLE_Z)
+          v->zyxw_bitmask |= 1 << i;
++
++      /* Without vertex attribute binding (OpenGL below 4.3) nothing else
++       * records which attributes are integers. */
++      if (!has_feature(feat_gles31_vertex_attrib_binding))
++         UPDATE_INT_SIGN_MASK(elements[i].src_format, i,
++                              v->signed_int_bitmask,
++                              v->unsigned_int_bitmask);
+    }
+ 
+    ret_handle = vrend_renderer_object_insert(ctx, v, handle,
+@@ -7560,6 +7575,9 @@ static bool use_integer(void) {
+        return false;
+    if (strcmp(a, "ARM") == 0)
+       return true;
++   /* Apple's OpenGL does not pass integer data through a float input. */
++   if (strncmp(a, "Apple", 5) == 0)
++      return true;
+    return false;
+ }
+ 
+diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
+index 0bb26a35..24dcd347 100644
+--- a/src/vrend/vrend_shader.c
++++ b/src/vrend/vrend_shader.c
+@@ -22,6 +22,7 @@
+  *
+  **************************************************************************/
+ 
++#include <epoxy/gl.h>
+ #include "tgsi/tgsi_info.h"
+ #include "tgsi/tgsi_iterate.h"
+ #include "tgsi/tgsi_scan.h"
+@@ -6239,9 +6240,27 @@ prolog(struct tgsi_iterate_context *iter)
+    return true;
+ }
+ 
++/* Apple's OpenGL (4.1 core) has the features of its GLSL version built in, does not list
++ * them as extensions, and rejects a shader that requires one of them. On such a host the
++ * shaders are written for the host's own GLSL version and only name extensions it lists. */
++static bool host_omits_core_extensions(void)
++{
++   static int result = -1;
++   if (result < 0)
++      result = epoxy_is_desktop_gl() && epoxy_gl_version() >= 31 &&
++               !epoxy_has_gl_extension("GL_ARB_uniform_buffer_object");
++   return result;
++}
++
+ static void emit_ext(struct vrend_glsl_strbufs *glsl_strbufs, const char *name,
+                      const char *verb)
+ {
++   if (host_omits_core_extensions()) {
++      char full[128];
++      snprintf(full, sizeof(full), "GL_%s", name);
++      if (!epoxy_has_gl_extension(full))
++         return;
++   }
+    emit_ver_extf(glsl_strbufs, "#extension GL_%s : %s\n", name, verb);
+ }
+ 
+@@ -6336,7 +6355,9 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+       emit_hdr(glsl_strbufs, "precision highp float;\n");
+       emit_hdr(glsl_strbufs, "precision highp int;\n");
+    } else {
+-      if (ctx->prog_type == TGSI_PROCESSOR_COMPUTE) {
++      if (host_omits_core_extensions()) {
++         emit_ver_extf(glsl_strbufs, "#version %d\n", ctx->cfg->glsl_version);
++      } else if (ctx->prog_type == TGSI_PROCESSOR_COMPUTE) {
+          emit_ver_ext(glsl_strbufs, "#version 330\n");
+          emit_ext(glsl_strbufs, "ARB_compute_shader", "require");
+       } else {
+@@ -6371,7 +6392,10 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+ 
+       if (ctx->prog_type == TGSI_PROCESSOR_VERTEX && ctx->cfg->use_explicit_locations)
+          emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
+-      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx))
++      /* The gl_FragCoord layout qualifiers are part of GLSL 1.50. Apple's OpenGL has them
++       * but does not list the extension, and rejects a shader that requires it. */
++      if (ctx->prog_type == TGSI_PROCESSOR_FRAGMENT && fs_emit_layout(ctx) &&
++          epoxy_has_gl_extension("GL_ARB_fragment_coord_conventions"))
+          emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
+ 
+       if (ctx->ubo_used_mask)

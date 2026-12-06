@@ -623,9 +623,8 @@ or another kernel. A 64 KB-page kernel was not tried.
 
 Open problems, in order of importance:
 
-1. **OpenGL on Vulkan (Zink) does not start on MoltenVK:** "Zink requires the nullDescriptor
-   feature". So this does not lift the OpenGL 2.1 limit. KosmicKrisp, the other Vulkan
-   driver for Metal, was not tried.
+1. **OpenGL on Vulkan (Zink) does not lift the OpenGL 2.1 limit**, on either host driver.
+   See "KosmicKrisp" below.
 2. **Only `vkcube` and `vulkaninfo` were run.** No conformance run, no real application, no
    benchmark, no long run, and nobody has looked at it on the screen.
 3. **The kernel comes from `-proposed`**, so it is a kernel still in testing, and the
@@ -636,6 +635,29 @@ Open problems, in order of importance:
    boundary.
 6. `customGPUVulkan` on a guest with an older kernel: the desktop works, Vulkan programs
    fail when a mapping is refused.
+
+### KosmicKrisp instead of MoltenVK (tried, not adopted)
+
+KosmicKrisp is Mesa's Vulkan driver on Metal. Homebrew's `mesa` (26.3.1) ships it for macOS
+26 and later, so nothing had to be built. virglrenderer opens `libvulkan.dylib` before
+`libMoltenVK.dylib`, so for the test the Homebrew Vulkan loader was copied into the bundle's
+Frameworks under that name and the VM process started with `VK_ICD_FILENAMES` pointing at
+`kosmickrisp_mesa_icd.aarch64.json`. `vmmap` confirmed `libvulkan_kosmickrisp.dylib` loaded.
+Guest: `vk2604`, stock Mesa 26.2.4, kernel 7.3.
+
+- `vkcube` on the desktop: 60 frames/s, 0 device errors. Same as MoltenVK.
+- `nullDescriptor` is there, so Zink gets past the check that stops it on MoltenVK.
+- Zink through X11 (`MESA_LOADER_DRIVER_OVERRIDE=zink glxinfo`) works: "zink Vulkan 1.4
+  (Virtio-GPU Venus (Apple M5) (MESA_KOSMICKRISP))". But it offers **OpenGL 2.1**, no core
+  profile: the Vulkan device has no `geometryShader`, no `VK_EXT_transform_feedback` and no
+  `fillModeNonSolid`, which OpenGL 3 needs. Those are gaps of Metal itself.
+- Zink on Wayland EGL fails to create its screen and falls back to llvmpipe (the device has
+  no dma-buf or DRM-modifier extensions; cause not confirmed).
+- Speed, glmark2 on X11 (build, texture, shading, terrain): Zink 730, virgl 1425.
+
+So Zink on KosmicKrisp gives the same OpenGL version as virgl at half the speed. No reason
+to switch: MoltenVK stays, and nothing of this test is in the build. Homebrew's `mesa` and
+its dependencies are still installed on the development Mac.
 
 Test VMs: `vk2604` (created with the option, automatic login on) and `check2604` (the spike
 VM: kernel 7.3 added by hand, the old patched driver still in `/opt/venus16k`).

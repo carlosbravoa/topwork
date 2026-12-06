@@ -211,7 +211,7 @@ maps GPU memory in 16 KB pages and older kernels do not tell Mesa. Ubuntu 26.04 
 the first boot adds the `resolute-proposed` pocket, pinned so that nothing is taken from it
 by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
 kernel still in testing. Only `vulkaninfo` and `vkcube` have been run. OpenGL through Vulkan
-(Zink) does not work on MoltenVK. See [NOTES.md](NOTES.md).
+(Zink) does not give a newer OpenGL than 2.1, on MoltenVK or on KosmicKrisp. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The

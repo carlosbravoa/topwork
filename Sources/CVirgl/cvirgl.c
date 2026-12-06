@@ -85,6 +85,8 @@ int vg_create_context_fence(uint32_t ctx, uint32_t ring, uint64_t fence)
     return virgl_renderer_context_create_fence(ctx, 0, ring, fence);
 }
 
+uint32_t vg_gl_error(void) { return CGLGetCurrentContext() ? glGetError() : 0; }
+
 bool vg_has_vulkan(void) { return vulkan_running; }
 
 static struct virgl_renderer_callbacks callbacks = {
@@ -147,6 +149,11 @@ void vg_capset_info(uint32_t index, uint32_t *capset_id, uint32_t *max_version, 
 void vg_fill_caps(uint32_t capset_id, uint32_t version, void *buffer)
 {
     virgl_renderer_fill_caps(capset_id, version, buffer);
+    // Probing the host's limits asks Apple's OpenGL for values it does not know, which leaves
+    // GL_INVALID_ENUM pending in whichever context is current. virglrenderer checks for errors
+    // after every guest command and then refuses that context for good, so with context types
+    // (where the guest asks for the capset after its contexts exist) the desktop went black.
+    if (CGLGetCurrentContext()) while (glGetError() != GL_NO_ERROR) {}
 }
 
 int vg_resource_create(

@@ -609,6 +609,12 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             status = Response.errUnspec
         }
 
+        if Self.probeGLErrors {
+            let error = vg_gl_error()
+            if error != 0 {
+                log("Custom GPU: GL error \(error) after command 0x\(String(type, radix: 16)) ctx \(ctx) words \((0..<12).map { request.count >= 28 + $0 * 4 ? String(word($0)) : "-" })")
+            }
+        }
         if status >= Response.errUnspec { errors += 1 }
         guard element.writeBuffersAvailableByteCount >= Self.headerSize else {
             element.returnToQueue()
@@ -696,6 +702,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     }
     /// Work the render thread leaves for the device queue; run after each batch of commands.
     private var deviceQueueWork: [() -> Void] = []
+    private static let probeGLErrors = ProcessInfo.processInfo.environment["UBUNTU_ON_MAC_GL_PROBE"] != nil
     private var blobMapCount = 0
     private var blobMisaligned = 0
 

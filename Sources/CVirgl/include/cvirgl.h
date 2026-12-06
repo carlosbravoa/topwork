@@ -12,6 +12,7 @@
 int vg_init(bool vulkan);
 /// Whether the Vulkan backend is running.
 bool vg_has_vulkan(void);
+uint32_t vg_gl_error(void);
 /// The OpenGL version and renderer string of the host context.
 const char *vg_host_description(void);
 /// Drops every context and resource. Used when the guest resets the device.

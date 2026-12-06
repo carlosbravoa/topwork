@@ -99,9 +99,9 @@ Planned, not started:
    people working on web apps and similar, configurable per VM in the manager window.
    Today the guest is only reachable at its own address on the Mac's private NAT network
    (`make ip` prints it).
-2. **More Vulkan testing.** Only `vulkaninfo` and `vkcube` have been run so far. Reported
-   and not yet investigated: Firefox does not show a working window in a VM created with
-   the Vulkan option.
+2. **Firefox does not show a working window on Ubuntu 26.04** with GPU acceleration, with
+   or without the Vulkan option. Reported, not yet fixed.
+3. **More Vulkan testing.** Only `vulkaninfo` and `vkcube` have been run so far.
 
 ## Building
 

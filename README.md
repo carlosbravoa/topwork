@@ -13,8 +13,9 @@ OpenGL rendered by the Mac's GPU through virgl, the `vulkaninfo` lines show Vulk
 through Venus, and the cube on the left is `vkcube` drawing with it.*
 
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
-with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu
-device. It started as a proof of concept for a Multipass desktop window ("Multipass Desktop
+with the guest, forwards ports of the guest to the Mac, and on macOS 27 gives the guest
+OpenGL 4.1 and OpenGL ES 3.0 on the Mac's GPU through its own virtio-gpu device, with Vulkan
+as an experimental option. It started as a proof of concept for a Multipass desktop window ("Multipass Desktop
 PoC", later "Ubuntu on Mac", in older notes and commits); it runs standalone and does not touch `multipassd`. The original spec is in
 [Docs](Docs/Spec%20Multipass%20desktop%20window%20on%20macOS%20(PoC).md); findings are in
 [NOTES.md](NOTES.md), and the path to a `multipassd` integration is in the
@@ -270,13 +271,13 @@ the first boot adds the `resolute-proposed` pocket, pinned so that nothing is ta
 by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
 kernel still in testing. Only `vulkaninfo` and `vkcube` have been run.
 
-Vulkan does not raise the guest's OpenGL version, which stays at 2.1. The way to get there
-would be Zink, Mesa's OpenGL on top of Vulkan, and it was tried with both Vulkan drivers
-for the Mac:
+Vulkan does not raise the guest's OpenGL version above the 4.1 that virgl gives it. The
+way to get there would be Zink, Mesa's OpenGL on top of Vulkan, and it was tried with both
+Vulkan drivers for the Mac (when virgl still offered only OpenGL 2.1):
 
 - **MoltenVK** (the one in the app): Zink does not start; it needs a feature MoltenVK lacks.
 - **KosmicKrisp** (Mesa's driver, from Homebrew's `mesa`; tested, not shipped): Vulkan works
-  as on MoltenVK, and Zink starts, but still offers OpenGL 2.1, because Metal has no
+  as on MoltenVK, and Zink starts, but offers only OpenGL 2.1, because Metal has no
   geometry shaders and no transform feedback. It was also half as fast as the current
   OpenGL path (glmark2, four scenes: 730 against 1425).
 

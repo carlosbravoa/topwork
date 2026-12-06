@@ -109,7 +109,7 @@ struct Instance {
 
     static var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MultipassDesktopPoC", isDirectory: true)
+            .appendingPathComponent("UbuntuOnMac", isDirectory: true)
     }
 
     /// Loads the instance, creating its directory and config file on first use.

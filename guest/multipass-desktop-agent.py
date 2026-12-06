@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Guest agent stub for the Multipass Desktop PoC.
+"""Guest agent stub for Ubuntu on Mac.
 
 Connects to the host app over virtio-vsock and answers one command per line. The only command
 so far is `ping`, answered with `pong`. The host listens and the guest connects, so this keeps

@@ -2,7 +2,7 @@
 # Prints the guest's IP address, looked up in the macOS NAT DHCP lease file.
 set -eu
 instance="${1:-default}"
-config="$HOME/Library/Application Support/MultipassDesktopPoC/$instance/config.json"
+config="$HOME/Library/Application Support/UbuntuOnMac/$instance/config.json"
 [ -f "$config" ] || { echo "No config for instance '$instance' at $config" >&2; exit 1; }
 
 mac=$(sed -n 's/.*"macAddress"[^"]*"\([^"]*\)".*/\1/p' "$config" | tr 'A-F' 'a-f')

@@ -1,8 +1,8 @@
-APP_NAME := MultipassDesktopPoC
+APP_NAME := UbuntuOnMac
 APP      := build/$(APP_NAME).app
 BIN      := $(APP)/Contents/MacOS/$(APP_NAME)
 # Each running virtual machine is a process of this helper app, nested in the main app.
-HELPER   := $(APP)/Contents/Helpers/MultipassDesktopVM.app
+HELPER   := $(APP)/Contents/Helpers/UbuntuOnMacVM.app
 CONFIG   ?= release
 INSTANCE ?= default
 EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
@@ -55,9 +55,9 @@ run: build
 dist: build
 	rm -rf build/dist build/$(APP_NAME).dmg
 	mkdir -p build/dist
-	cp -R $(APP) build/dist/
+	cp -R $(APP) "build/dist/Ubuntu on Mac.app"
 	ln -s /Applications build/dist/Applications
-	hdiutil create -quiet -volname "Multipass Desktop PoC" -srcfolder build/dist \
+	hdiutil create -quiet -volname "Ubuntu on Mac" -srcfolder build/dist \
 		-ov -format UDZO build/$(APP_NAME).dmg
 	rm -rf build/dist
 	@echo "Created build/$(APP_NAME).dmg"

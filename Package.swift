@@ -8,7 +8,7 @@ let virgl = "\(Context.packageDirectory)/vendor/virglrenderer"
 let epoxy = "/opt/homebrew/opt/libepoxy"
 
 let package = Package(
-    name: "MultipassDesktopPoC",
+    name: "UbuntuOnMac",
     platforms: [.macOS(.v14)],
     targets: [
         .target(
@@ -28,9 +28,9 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "MultipassDesktopPoC",
+            name: "UbuntuOnMac",
             dependencies: ["CVirgl"],
-            path: "Sources/MultipassDesktopPoC"
+            path: "Sources/UbuntuOnMac"
         ),
     ]
 )

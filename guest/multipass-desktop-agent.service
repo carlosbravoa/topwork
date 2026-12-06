@@ -1,5 +1,5 @@
 [Unit]
-Description=Multipass Desktop PoC guest agent
+Description=Ubuntu on Mac guest agent
 After=systemd-modules-load.service
 
 [Service]

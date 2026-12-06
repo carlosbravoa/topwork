@@ -469,7 +469,7 @@ Done after the GPU prototype, with the screen locked and nobody at the Mac, so t
 below are from logs, SSH and pictures rendered off screen, not from looking at windows.
 
 **Process model.** The app is the manager. Each VM is a process of a second app nested in
-the bundle (`Contents/Helpers/MultipassDesktopVM.app`, same binary, its own bundle
+the bundle (`Contents/Helpers/UbuntuOnMacVM.app`, same binary, its own bundle
 identifier), so a VM has its own Dock icon and outlives the manager. The manager finds
 running VMs through `vm.pid` and stops them with SIGTERM, which the VM process turns into a
 guest shutdown. Starting a VM that already runs brings its process forward and exits.

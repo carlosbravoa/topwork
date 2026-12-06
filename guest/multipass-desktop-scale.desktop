@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Multipass Desktop display scale
+Name=Ubuntu on Mac display scale
 Exec=/usr/local/bin/multipass-desktop-scale
 NoDisplay=true
 X-GNOME-Autostart-Phase=Applications

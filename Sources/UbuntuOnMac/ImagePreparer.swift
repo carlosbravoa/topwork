@@ -11,7 +11,7 @@ struct ImagePreparer {
 
     private var cacheDirectory: URL {
         fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("MultipassDesktopPoC", isDirectory: true)
+            .appendingPathComponent("UbuntuOnMac", isDirectory: true)
     }
 
     func prepare() async throws {

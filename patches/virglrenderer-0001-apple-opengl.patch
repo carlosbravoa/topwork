@@ -1,8 +1,95 @@
+diff --git a/src/vrend/vrend_blitter.c b/src/vrend/vrend_blitter.c
+index eed56e4d..9fc72aea 100644
+--- a/src/vrend/vrend_blitter.c
++++ b/src/vrend/vrend_blitter.c
+@@ -26,6 +26,8 @@
+ /* for when we can't use glBlitFramebuffer */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
+ 
+ #include "util/hash_table.h"
+ #include "util/macros.h"
+@@ -127,6 +129,22 @@ static GLint blit_shader_build_and_check(GLenum shader_type, const char *buf)
+ {
+    GLint param;
+    GLint id = glCreateShader(shader_type);
++   char *fixed = NULL;
++
++   /* A core profile that starts at GLSL 1.40 (Apple) has no 1.30, and takes no
++    * #extension line for what its version already includes. 1.50 has
++    * multisample samplers. Both replacements keep the length. */
++   if (epoxy_is_desktop_gl() && epoxy_gl_version() >= 32 &&
++       !epoxy_has_gl_extension("GL_ARB_uniform_buffer_object") &&
++       (fixed = strdup(buf))) {
++      char *at = strstr(fixed, "#version 130");
++      if (at)
++         memcpy(at, "#version 150", 12);
++      at = strstr(fixed, "#extension GL_ARB_texture_multisample : enable");
++      if (at)
++         memset(at, ' ', strlen("#extension GL_ARB_texture_multisample : enable"));
++      buf = fixed;
++   }
+    glShaderSource(id, 1, (const char **)&buf, NULL);
+    glCompileShader(id);
+ 
+@@ -138,8 +156,10 @@ static GLint blit_shader_build_and_check(GLenum shader_type, const char *buf)
+       virgl_error("Shader failed to compile\n%s\n", infolog);
+       virgl_error("GLSL:\n%s\n", buf);
+       glDeleteShader(id);
++      free(fixed);
+       return 0;
+    }
++   free(fixed);
+    return id;
+ }
+ 
+diff --git a/src/vrend/vrend_formats.c b/src/vrend/vrend_formats.c
+index 670b3a40..2ae5c560 100644
+--- a/src/vrend/vrend_formats.c
++++ b/src/vrend/vrend_formats.c
+@@ -650,8 +650,11 @@ void vrend_check_texture_multisample(struct vrend_format_table *table,
+ {
+    bool is_desktop_gl = epoxy_is_desktop_gl();
+    for (int i = 0; i < VIRGL_FORMAT_MAX_EXTENDED; i++) {
+-      bool function_available =
+-         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) ? enable_storage : is_desktop_gl;
++      /* A host can have texture storage without the multisample variant
++       * (OpenGL 4.2 and below, as on Apple). The older call does there. */
++      bool use_storage =
++         (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) && enable_storage;
++      bool function_available = use_storage || is_desktop_gl;
+ 
+       if (table[i].internalformat != 0 &&
+           !(table[i].flags & VIRGL_TEXTURE_CAN_MULTISAMPLE) &&
+@@ -659,7 +662,7 @@ void vrend_check_texture_multisample(struct vrend_format_table *table,
+          GLuint tex_id;
+          glGenTextures(1, &tex_id);
+          glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, tex_id);
+-         if (table[i].flags & VIRGL_TEXTURE_CAN_TEXTURE_STORAGE) {
++         if (use_storage) {
+             glTexStorage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 2,
+                                       table[i].internalformat, 32, 32, GL_TRUE);
+          } else {
 diff --git a/src/vrend/vrend_renderer.c b/src/vrend/vrend_renderer.c
-index 760813ad..a96b1793 100644
+index 760813ad..c1160631 100644
 --- a/src/vrend/vrend_renderer.c
 +++ b/src/vrend/vrend_renderer.c
-@@ -2444,7 +2444,15 @@ static void vrend_destroy_so_target_object(void *obj_ptr)
+@@ -1397,6 +1397,12 @@ static bool vrend_compile_shader(struct vrend_sub_context *sub_ctx,
+    shader->id = glCreateShader(conv_shader_type(shader->sel->type));
+    glShaderSource(shader->id, shader->glsl_strings.num_strings, shader_parts, NULL);
+    glCompileShader(shader->id);
++   /* The debug flags are compiled out of release builds. */
++   if (getenv("VIRGL_DUMP_SHADERS")) {
++      fprintf(stderr, "---- %s shader %d\n", pipe_shader_to_prefix(shader->sel->type), shader->id);
++      for (int i = 0; i < shader->glsl_strings.num_strings; i++)
++         fputs(shader_parts[i], stderr);
++   }
+    glGetShaderiv(shader->id, GL_COMPILE_STATUS, &param);
+    if (param == GL_FALSE) {
+       char infolog[65536];
+@@ -2444,7 +2450,15 @@ static void vrend_destroy_so_target_object(void *obj_ptr)
              if (obj->xfb_state == XFB_STATE_PAUSED) {
                    if (has_feature(feat_transform_feedback2))
                       glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, obj->id);
@@ -19,7 +106,7 @@ index 760813ad..a96b1793 100644
                 if (sub_ctx->current_so && has_feature(feat_transform_feedback2))
                    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, sub_ctx->current_so->id);
              }
-@@ -3420,6 +3428,13 @@ int vrend_create_vertex_elements_state(struct vrend_context *ctx,
+@@ -3420,6 +3434,13 @@ int vrend_create_vertex_elements_state(struct vrend_context *ctx,
  
        if (desc->nr_channels == 4 && desc->swizzle[0] == PIPE_SWIZZLE_Z)
           v->zyxw_bitmask |= 1 << i;
@@ -33,7 +120,40 @@ index 760813ad..a96b1793 100644
     }
  
     ret_handle = vrend_renderer_object_insert(ctx, v, handle,
-@@ -7560,6 +7575,9 @@ static bool use_integer(void) {
+@@ -3766,8 +3787,17 @@ void vrend_set_single_sampler_view(struct vrend_context *ctx,
+             offset *= blsize;
+             size *= blsize;
+             glTexBufferRange(GL_TEXTURE_BUFFER, internalformat, view->texture->gl_id, offset, size);
+-         } else
+-            glTexBuffer(GL_TEXTURE_BUFFER, internalformat, view->texture->gl_id);
++         } else {
++            /* Without a range the whole buffer is attached. Apple's OpenGL
++             * aborts when that is more texels than it supports, so such a
++             * buffer is left out and reads as zero. */
++            int blsize = util_format_get_blocksize(view->format);
++            GLuint buffer = view->texture->gl_id;
++            if (blsize > 0 && vrend_state.max_texture_buffer_size > 0 &&
++                view->texture->base.width0 / blsize > vrend_state.max_texture_buffer_size)
++               buffer = 0;
++            glTexBuffer(GL_TEXTURE_BUFFER, internalformat, buffer);
++         }
+       }
+    }
+ 
+@@ -5965,6 +5995,12 @@ int vrend_draw_vbo(struct vrend_context *ctx,
+       return 0;
+    }
+ 
++   /* A geometry shader without EmitVertex draws nothing, and Apple's OpenGL
++    * crashes in the draw call. */
++   if (sub_ctx->shaders[PIPE_SHADER_GEOMETRY] &&
++       !sub_ctx->shaders[PIPE_SHADER_GEOMETRY]->sinfo.gs_emits)
++      return 0;
++
+    vrend_use_program(sub_ctx->prog);
+ 
+    if (has_feature(feat_draw_parameters) &&
+@@ -7560,6 +7596,9 @@ static bool use_integer(void) {
         return false;
     if (strcmp(a, "ARM") == 0)
        return true;
@@ -43,8 +163,54 @@ index 760813ad..a96b1793 100644
     return false;
  }
  
+@@ -7672,6 +7711,17 @@ int vrend_renderer_init(const struct vrend_if_cbs *cbs, uint32_t flags)
+    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS,
+                  (GLint*)&vrend_state.max_texture_units);
+ 
++   /* Apple's OpenGL reports 80 units, but with a buffer texture bound to
++    * unit 65 or above it crashes in the next buffer upload or map. The last
++    * unit is where textures are bound for setup (see the end of
++    * vrend_draw_bind_samplers_shader), so stay below that. */
++   {
++      const char *vendor = (const char *)glGetString(GL_VENDOR);
++      if (vendor && strncmp(vendor, "Apple", 5) == 0 &&
++          vrend_state.max_texture_units > 64)
++         vrend_state.max_texture_units = 64;
++   }
++
+    /* Mesa clamps this value to 8 anyway, so just make sure that this side
+     * doesn't exceed the number to be on the save side when using 8-bit masks
+     * for the color buffers */
+@@ -8755,7 +8805,7 @@ static int vrend_resource_alloc_texture(struct vrend_resource *gr,
+       }
+ 
+       if (pr->nr_samples > 1) {
+-         if (format_can_texture_storage) {
++         if (format_can_texture_storage && has_feature(feat_storage_multisample)) {
+             if (gr->target == GL_TEXTURE_2D_MULTISAMPLE) {
+                glTexStorage2DMultisample(gr->target, pr->nr_samples,
+                                          internalformat, pr->width0, pr->height0,
+@@ -12588,6 +12638,18 @@ static void vrend_renderer_fill_caps_v2(int gl_ver, int gles_ver,  union virgl_c
+       caps->v2.capability_bits |= VIRGL_CAP_COMPUTE_SHADER;
+    }
+ 
++   /* These are only asked for below, among the atomic counter limits. A host
++    * with tessellation and without atomic counters (OpenGL 4.0 and 4.1)
++    * would report none, and the guest then refuses every tessellation
++    * program. */
++   if (has_feature(feat_tessellation) && !has_feature(feat_atomic_counters)) {
++      glGetIntegerv(GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS, &max);
++      caps->v2.max_tcs_outputs = max / 4;
++
++      glGetIntegerv(GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS, &max);
++      caps->v2.max_tes_outputs = max / 4;
++   }
++
+    if (has_feature(feat_atomic_counters)) {
+ 
+       /* On GLES hosts we want atomics to be lowered to SSBOs */
 diff --git a/src/vrend/vrend_shader.c b/src/vrend/vrend_shader.c
-index 0bb26a35..24dcd347 100644
+index 0bb26a35..15c4f57f 100644
 --- a/src/vrend/vrend_shader.c
 +++ b/src/vrend/vrend_shader.c
 @@ -22,6 +22,7 @@
@@ -55,7 +221,23 @@ index 0bb26a35..24dcd347 100644
  #include "tgsi/tgsi_info.h"
  #include "tgsi/tgsi_iterate.h"
  #include "tgsi/tgsi_scan.h"
-@@ -6239,9 +6240,27 @@ prolog(struct tgsi_iterate_context *iter)
+@@ -288,6 +289,7 @@ struct dump_ctx {
+    bool separable_program;
+ 
+    int gs_in_prim, gs_out_prim, gs_max_out_verts;
++   bool gs_emits;
+    int gs_num_invocations;
+ 
+    const struct vrend_shader_key *key;
+@@ -6024,6 +6026,7 @@ iter_instruction(struct tgsi_iterate_context *iter,
+       emit_buf(&ctx->glsl_strbufs, "break;\n");
+       break;
+    case TGSI_OPCODE_EMIT:
++      ctx->gs_emits = true;
+       if (likely((unsigned) inst->Src[0].Register.Index < MAX_IMMEDIATE)) {
+          struct immed *imd = &ctx->imm[inst->Src[0].Register.Index];
+          if (ctx->so && ctx->key->gs_present)
+@@ -6239,9 +6242,27 @@ prolog(struct tgsi_iterate_context *iter)
     return true;
  }
  
@@ -83,7 +265,7 @@ index 0bb26a35..24dcd347 100644
     emit_ver_extf(glsl_strbufs, "#extension GL_%s : %s\n", name, verb);
  }
  
-@@ -6336,7 +6355,9 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+@@ -6336,7 +6357,9 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
        emit_hdr(glsl_strbufs, "precision highp float;\n");
        emit_hdr(glsl_strbufs, "precision highp int;\n");
     } else {
@@ -94,7 +276,7 @@ index 0bb26a35..24dcd347 100644
           emit_ver_ext(glsl_strbufs, "#version 330\n");
           emit_ext(glsl_strbufs, "ARB_compute_shader", "require");
        } else {
-@@ -6371,7 +6392,10 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
+@@ -6371,7 +6394,10 @@ static void emit_header(const struct dump_ctx *ctx, struct vrend_glsl_strbufs *g
  
        if (ctx->prog_type == TGSI_PROCESSOR_VERTEX && ctx->cfg->use_explicit_locations)
           emit_ext(glsl_strbufs, "ARB_explicit_attrib_location", "require");
@@ -106,3 +288,23 @@ index 0bb26a35..24dcd347 100644
           emit_ext(glsl_strbufs, "ARB_fragment_coord_conventions", "require");
  
        if (ctx->ubo_used_mask)
+@@ -7936,6 +7962,7 @@ static void fill_sinfo(const struct dump_ctx *ctx, struct vrend_shader_info *sin
+    sinfo->num_outputs = ctx->num_outputs;
+    sinfo->shadow_samp_mask = ctx->shadow_samp_mask;
+    sinfo->gs_out_prim = ctx->gs_out_prim;
++   sinfo->gs_emits = ctx->gs_emits;
+    sinfo->tes_prim = ctx->tes_prim_mode;
+    sinfo->tes_point_mode = ctx->tes_point_mode;
+    sinfo->fs_blend_equation_advanced = ctx->fs_blend_equation_advanced;
+diff --git a/src/vrend/vrend_shader.h b/src/vrend/vrend_shader.h
+index 7f5897ba..882822c1 100644
+--- a/src/vrend/vrend_shader.h
++++ b/src/vrend/vrend_shader.h
+@@ -151,6 +151,7 @@ struct vrend_shader_info {
+    int num_inputs;
+    int num_outputs;
+    int gs_out_prim;
++   bool gs_emits; /* false: the geometry shader has no EmitVertex at all */
+    int tes_prim;
+    int num_sampler_arrays;
+    int num_image_arrays;

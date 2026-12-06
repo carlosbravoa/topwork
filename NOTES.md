@@ -444,8 +444,8 @@ Two problems found and fixed on the way:
 
 Known problems:
 
-- The guest gets OpenGL ES 3.0 and desktop OpenGL 2.1 only. Apple's OpenGL stops at 4.1 and
-  is deprecated. No Vulkan.
+- (Then:) the guest got OpenGL ES 3.0 and desktop OpenGL 2.1 only, and no Vulkan. Both
+  changed later; see "OpenGL 4.1 in the guest" and the Vulkan spike.
 - Xwayland reports context errors (`vrend_clear_surface: Illegal surface`, GL error 1280) and
   the guest kernel logs a few failed commands (`response 0x1200`) at session start. No visible
   effect was seen.
@@ -715,17 +715,72 @@ scenes), `vkcube` on the Vulkan VM. The 141 ES 3 tests of piglit: 36 pass, 2 fai
 `TOPWORK_GL_LEGACY=1` in the VM process's environment holds the guest at OpenGL 2.1 and
 ES 2.0 again, to tell an ES 3.0 problem from another one.
 
+What was not delivered at that point: desktop OpenGL above 2.1 (next section), and on
+24.04 Xwayland still logs `vrend_clear_surface: Illegal surface 0` at session start, with
+no visible effect.
+
+## OpenGL 4.1 in the guest
+
+The guest offered only OpenGL 2.1 on the desktop side because it lacked
+`EXT_framebuffer_multisample`, which OpenGL 3.0 requires: virglrenderer tests which
+formats can be multisampled with `glTexStorage2DMultisample` (OpenGL 4.3) whenever the
+host has texture storage, and Apple has texture storage but not that call. With the test
+and the allocation falling back to `glTexImage2DMultisample`, the guest reports
+**OpenGL 4.1, core and compatibility profiles**, next to ES 3.0.
+
+Offering it exposed more faults. Each was found with piglit in the guest, with its
+verbose output streamed to the Mac over ssh so the last line names the test when the VM
+process dies. All are fixed in `patches/virglrenderer-0001-apple-opengl.patch`:
+
+1. **Blit shaders did not compile**: they say `#version 130`, which Apple's core profile
+   does not have. They are now 1.50 on such a host, without the `#extension` line for
+   multisample textures.
+2. **A buffer texture bound to texture unit 65 or above makes the next buffer upload or
+   map crash** inside Apple's OpenGL (`gleDirtyBufferObjectCurrentBindPoints`, null read).
+   Apple reports 80 units and virglrenderer binds textures for setup on the last one.
+   Reproduced in 60 lines of plain OpenGL on the Mac; units 0 to 64 are fine. The
+   renderer now treats the host as having 64 units.
+3. **A buffer texture over more texels than `GL_MAX_TEXTURE_BUFFER_SIZE` (2^28) aborts**
+   (`failed assertion desc.width <= GLR_TEXTURE_BUFFER_MAX_WIDTH`). Without
+   `glTexBufferRange` (4.3) the whole buffer is attached, so such a buffer is now left
+   out and reads as zero.
+4. **A geometry shader with no `EmitVertex` at all crashes in the draw call**, also in
+   plain OpenGL on the Mac. One that emits nothing only at run time is fine. Such draws
+   are skipped; they draw nothing anyway.
+5. **Every tessellation program was refused by the guest**: the limits on tessellation
+   outputs were only asked for inside the block for atomic counters (OpenGL 4.2), so the
+   guest was told zero.
+
+`VIRGL_DUMP_SHADERS=1` in the VM process's environment writes every host shader to
+`vm.log` (the renderer's own debug flags are compiled out of release builds, and its log
+file is buffered, so it loses the end when the process dies).
+
+Checked with the default build (2026-12-06):
+
+- piglit, the 9,196 tests of the `gpu` profile that match OpenGL 3.0 to 4.1, GLSL 1.30 to
+  4.10, uniform buffers, instancing, multisampling, geometry and tessellation shaders,
+  buffer textures, sampler objects, primitive restart: **7,334 pass, 1,366 fail, 496
+  skipped, and the VM process survives the whole run.** Before the fixes it died within
+  the first 230 tests. The failures: about 1,000 are double-precision arithmetic (GLSL
+  4.00 and 4.10), 145 in GLSL 1.30 (clip distances, where a generated shader uses
+  `clip_dist_temp` undeclared, and interpolation of the old colour variables), 111
+  multisample tests, 47 tessellation tests (wrong colours, not looked into).
+- Stellarium asks for 3.3 core, gets a 4.1 core context, and draws its sky and landscape.
+- SuperTuxKart (built for ES 3.0 on arm64) runs a race at 116 frames per second on
+  average, with its advanced pipeline.
+- `check2404`, `check2604`, `vk2604`: desktop, Firefox with a WebGL 2 page, glmark2 on a
+  4.1 context (1403, 1295 to 1368, 1417 on three scenes), the 23 ES 3.0 probes, `vkcube`.
+
 What is not delivered:
 
-- **Desktop OpenGL above 2.1.** The guest's Mesa offers no OpenGL 3+ core context on this
-  host, only the 2.1 compatibility one. Not looked into further.
-- **A guest program can take its VM down by hanging the Mac's GPU.** Piglit's whole `gpu`
-  profile did, a few thousand tests in: Metal reported "Caused GPU Hang Error" and Apple's
-  OpenGL called `abort()` from its completion handler. Which test it was is not known (the
-  results were in the guest's `/tmp`). No ordinary program did this. Only drawing in a
-  process of its own would contain it.
-- On 24.04 Xwayland still logs `vrend_clear_surface: Illegal surface 0` at session start,
-  with no visible effect.
+- **OpenGL 4.2 and later**: Apple's OpenGL ends at 4.1. No compute shaders, no shader
+  storage buffers; Blender (4.3) does not run.
+- **Double-precision shader arithmetic gives wrong results** in many cases.
+- **A guest program can still take its VM down.** Three of the faults above were crashes
+  or aborts inside Apple's OpenGL on valid requests, and there is no reason to think they
+  were the last. Separately, piglit's whole `gpu` profile once hung the GPU ("Caused GPU
+  Hang Error"), on which Apple's OpenGL calls `abort()`; which test did it is not known.
+  Only drawing in a process of its own would contain these.
 
 ## Port forwarding
 

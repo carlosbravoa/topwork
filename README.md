@@ -31,6 +31,7 @@ Everything in this README was run on one machine only:
 | Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME 46 on Wayland, Mesa 25.2.8 |
 | Guest | Ubuntu 26.04.1 LTS arm64 (the `resolute` cloud image, same setup), kernel 7.0.0-44-generic, GNOME 50 on Wayland, Mesa 26.2.4 |
 | Guest (Vulkan option) | Ubuntu 26.04.1 with kernel 7.3.0-10-generic from `resolute-proposed`, Mesa 26.2.4: `vulkaninfo` and `vkcube` only |
+| OpenGL in the guest | 4.1 core and compatibility, ES 3.0. Run: glmark2, Firefox with WebGL 2, GTK 4 apps, SuperTuxKart (ES 3.0), Stellarium (4.1 core), and 9,196 piglit tests for OpenGL 3.0 to 4.1 (7,334 pass, 1,366 fail, none crashes the VM) |
 | Port forwarding | `curl` on the Mac to Python's `http.server` in 24.04 and 26.04 guests; the manager's buttons for it were not clicked by hand |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer main (commit 7b0f9d6), MoltenVK 1.4.2 |
 
@@ -133,10 +134,13 @@ or the `portForwards` key of the VM's `config.json` (see "Instance state").
 Planned, not started:
 
 1. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run so far.
-2. **Desktop OpenGL above 2.1 in the guest.** The guest gets OpenGL ES 3.0 (which Firefox,
-   WebGL 2 and GTK 4 use) and desktop OpenGL 2.1. Programs that need a desktop OpenGL 3
-   or 4 core context do not run. Apple's OpenGL stops at 4.1 and is deprecated, so the
-   likely way there is OpenGL on top of Vulkan, which is not ready (see below).
+2. **OpenGL 4.2 and later in the guest.** The guest gets OpenGL 4.1 (core and
+   compatibility profiles) and OpenGL ES 3.0, which is as far as Apple's OpenGL goes.
+   Programs that need 4.2 or later (Blender needs 4.3) do not run. The likely way there
+   is OpenGL on top of Vulkan, which is not ready (see below).
+3. **Drawing in a process of its own.** Apple's OpenGL can crash or abort on what a guest
+   program asks for, and that takes the VM with it. The cases found are worked around
+   (see NOTES.md), but only a separate process would contain the ones not found yet.
 
 ## Building
 

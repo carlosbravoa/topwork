@@ -4,6 +4,7 @@ import Virtualization
 /// The app delegate of a process that runs one virtual machine.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let instanceName: String
+    private var portForwarder: PortForwarder?
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
@@ -100,6 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         log("GPU acceleration needs macOS 27; using the standard display")
                     }
                 }
+                vmWindow.onStart = { vm in
+                    let forwarder = PortForwarder(instance: instance, vm: vm)
+                    forwarder.start()
+                    self.portForwarder = forwarder
+                }
                 vmWindow.start(
                     with: try VMConfig.build(for: instance, customDevices: customDevices),
                     retina: instance.settings.retina)
@@ -119,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
+        portForwarder?.stop()
         if ownsPIDFile { try? FileManager.default.removeItem(at: InstanceStore.pidURL(instanceName)) }
     }
 
@@ -283,6 +290,27 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     let ok = MainActor.assumeIsolated {
         ManagerWindowController.snapshot(
             CommandLine.arguments[2], to: URL(fileURLWithPath: CommandLine.arguments[3]))
+    }
+    exit(ok ? 0 : 1)
+}
+
+// `--forward <name> <ubuntu port> [mac port]` adds a forwarded port, as the manager's
+// Port Forwarding section does. A running virtual machine picks it up at once.
+if (4...5).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "--forward" {
+    let ok = MainActor.assumeIsolated { () -> Bool in
+        let model = ManagerModel(polling: false)
+        let name = CommandLine.arguments[2]
+        model.forwardGuestPort = CommandLine.arguments[3]
+        model.forwardHostPort = CommandLine.arguments.count == 5 ? CommandLine.arguments[4] : ""
+        guard let item = model.items.first(where: { $0.id == name }),
+            model.forwardDraft(for: item.instance.settings) != nil
+        else {
+            log("Error: no such virtual machine, a port that is not a number from 1 to 65535, or a Mac port that is already forwarded")
+            return false
+        }
+        model.addForward(to: name)
+        if let message = model.errorMessage { log("Error: \(message)") }
+        return model.errorMessage == nil
     }
     exit(ok ? 0 : 1)
 }

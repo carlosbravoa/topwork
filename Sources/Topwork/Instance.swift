@@ -12,6 +12,30 @@ struct PoCError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// A port of the guest made reachable on the Mac (see `PortForwarder`).
+struct PortForward: Codable, Hashable {
+    /// The port on the Mac.
+    var hostPort: Int
+    /// The port in Ubuntu.
+    var guestPort: Int
+    /// false: only programs on this Mac can connect. true: other computers on the Mac's
+    /// networks can too.
+    var anyAddress = false
+
+    init(hostPort: Int, guestPort: Int, anyAddress: Bool = false) {
+        self.hostPort = hostPort
+        self.guestPort = guestPort
+        self.anyAddress = anyAddress
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hostPort = try c.decode(Int.self, forKey: .hostPort)
+        guestPort = try c.decodeIfPresent(Int.self, forKey: .guestPort) ?? hostPort
+        anyAddress = try c.decodeIfPresent(Bool.self, forKey: .anyAddress) ?? false
+    }
+}
+
 /// The small JSON file that describes an instance. Every key is optional in the file.
 struct InstanceSettings: Codable {
     var cpus = 4
@@ -27,6 +51,8 @@ struct InstanceSettings: Codable {
     /// Host folders exposed to the guest under the `hostshare` virtiofs tag.
     /// Defaults to `share/` in the instance directory.
     var sharedFolders: [String] = []
+    /// Ports of the guest that the Mac forwards to it. Followed while the VM runs.
+    var portForwards: [PortForward] = []
     /// Kept stable so the guest keeps its DHCP lease. Generated on first run.
     var macAddress: String?
     /// true: the guest display has one pixel per screen pixel, and the guest scales its UI to 200%.
@@ -71,6 +97,7 @@ struct InstanceSettings: Codable {
         diskPath = try c.decodeIfPresent(String.self, forKey: .diskPath)
         seedPath = try c.decodeIfPresent(String.self, forKey: .seedPath)
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
+        portForwards = try c.decodeIfPresent([PortForward].self, forKey: .portForwards) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
         gpuAcceleration =
@@ -105,6 +132,8 @@ struct Instance {
     }
     var machineIdentifierURL: URL { directory.appendingPathComponent("machine-id") }
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
+    /// Written by the VM's process while it runs: which forwarded ports are open.
+    var portForwardStatusURL: URL { directory.appendingPathComponent("port-forwards.json") }
 
     var diskURL: URL {
         if let path = settings.diskPath { return resolve(path) }

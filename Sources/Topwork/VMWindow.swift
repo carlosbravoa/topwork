@@ -26,6 +26,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     private var customFrameView: NSView?
     private var customResizeDebounce: Timer?
     let guestChannel = GuestChannel()
+    /// Called once the VM has started.
+    var onStart: ((VZVirtualMachine) -> Void)?
     private var stoppedReported = false
 
     init(title: String) {
@@ -217,6 +219,7 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
                 self.window.makeFirstResponder(self.vmView)
                 self.matchDisplayToViewInPoints()
                 self.guestChannel.attach(to: vm)
+                self.onStart?(vm)
             case .failure(let error):
                 log("VM failed to start: \(error.localizedDescription)")
                 self.setStatus("The virtual machine failed to start.\n\(error.localizedDescription)")

@@ -31,6 +31,7 @@ Everything in this README was run on one machine only:
 | Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME 46 on Wayland, Mesa 25.2.8 |
 | Guest | Ubuntu 26.04.1 LTS arm64 (the `resolute` cloud image, same setup), kernel 7.0.0-44-generic, GNOME 50 on Wayland, Mesa 26.2.4 |
 | Guest (Vulkan option) | Ubuntu 26.04.1 with kernel 7.3.0-10-generic from `resolute-proposed`, Mesa 26.2.4: `vulkaninfo` and `vkcube` only |
+| Port forwarding | `curl` on the Mac to Python's `http.server` in 24.04 and 26.04 guests; the manager's buttons for it were not clicked by hand |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer main (commit 7b0f9d6), MoltenVK 1.4.2 |
 
 Not tested, so do not rely on it:
@@ -87,23 +88,55 @@ Opening the app shows the list of virtual machines.
 - **Shared Folders**: add or remove folders of the Mac. They appear in the guest under
   `/mnt/host` (one folder: directly there; several: one subfolder each), and as `~/Host` in
   VMs created by this version. Changes apply at the next start.
+- **Port Forwarding**: makes a port of Ubuntu reachable on the Mac, for work on web apps
+  and the like. Enter the Ubuntu port (and a different Mac port if you want one) and press
+  Add: a server on port 3000 in Ubuntu is then at `http://localhost:3000` on the Mac.
+  Changes apply at once, also while the VM runs. Details below.
 - **Access**: log in as `ubuntu`. "Copy Password" copies the generated password, which is
   stored in the instance directory in the file `guest-password`.
 - **Delete** moves the VM's files to the Trash.
+
+## Port forwarding
+
+Each forwarded port has a port on the Mac and a port in Ubuntu. The VM's process listens
+on the Mac's port and carries every connection into the guest.
+
+- **Servers that only listen on `localhost` in Ubuntu are reached too**, which is what
+  development servers do by default (Vite, Django, Rails and so on). The connection
+  travels over the VM's own channel to a small agent in the guest, which connects to the
+  port from inside, so there is no need to make the server listen on `0.0.0.0`.
+- **By default only this Mac can connect** (`localhost`, IPv4 and IPv6). With "Let other
+  computers on the network connect" the port is open on all of the Mac's addresses.
+- Ports below 1024 on the Mac work only with that option on; macOS does not let an
+  ordinary program open them on `localhost` alone.
+- If the Mac's port cannot be opened (another program uses it, for example), the manager
+  shows why under the port.
+- TCP only.
+
+VMs created with version 0.1.0 have an older agent. For them the connection goes to the
+guest's network address instead, which reaches only servers that listen on all addresses.
+To update the agent in such a VM, copy `multipass-desktop-agent.py` and
+`multipass-desktop-agent.service` from `Topwork.app/Contents/Resources/guest/` into the
+VM's shared folder and run this in Ubuntu:
+
+```bash
+sudo install -m 755 ~/Host/multipass-desktop-agent.py /usr/local/bin/multipass-desktop-agent
+sudo install -m 644 ~/Host/multipass-desktop-agent.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl restart multipass-desktop-agent
+```
+
+Without the manager: `Topwork.app/Contents/MacOS/Topwork --forward <vm> <ubuntu port> [mac port]`,
+or the `portForwards` key of the VM's `config.json` (see "Instance state").
 
 ## Roadmap
 
 Planned, not started:
 
-1. **Port forwarding for developers.** A way to expose ports of the guest on the Mac, for
-   people working on web apps and similar, configurable per VM in the manager window.
-   Today the guest is only reachable at its own address on the Mac's private NAT network
-   (`make ip` prints it).
+1. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run so far.
 2. **Desktop OpenGL above 2.1 in the guest.** The guest gets OpenGL ES 3.0 (which Firefox,
    WebGL 2 and GTK 4 use) and desktop OpenGL 2.1. Programs that need a desktop OpenGL 3
    or 4 core context do not run. Apple's OpenGL stops at 4.1 and is deprecated, so the
    likely way there is OpenGL on top of Vulkan, which is not ready (see below).
-3. **More Vulkan testing.** Only `vulkaninfo` and `vkcube` have been run so far.
 
 ## Building
 
@@ -191,6 +224,7 @@ Each instance lives in `~/Library/Application Support/Topwork/<instance>/`:
 | `guest-password` | Password of the `ubuntu` user |
 | `share/` | Default shared folder, used when `sharedFolders` is empty |
 | `vm.pid`, `vm.log` | Process and log of the running VM |
+| `port-forwards.json` | While the VM runs: which forwarded ports are open, for the manager |
 
 `config.json` is created on first run. All keys are optional:
 
@@ -203,6 +237,7 @@ Each instance lives in `~/Library/Application Support/Topwork/<instance>/`:
   "diskPath": "/path/to/disk.raw",
   "seedPath": "/path/to/cloud-init.iso",
   "sharedFolders": ["~/Projects"],
+  "portForwards": [{ "hostPort": 8080, "guestPort": 80, "anyAddress": false }],
   "retina": true,
   "gpuAcceleration": false,
   "customGPU": false,
@@ -257,6 +292,7 @@ instance directory.
 | --- | --- |
 | `Sources/Topwork/Instance.swift` | Instance directory and `config.json` |
 | `Sources/Topwork/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
+| `Sources/Topwork/PortForwarder.swift` | Forwarded ports: listens on the Mac, carries connections to the guest agent over vsock |
 | `Sources/Topwork/Manager.swift` | Manager window (SwiftUI), instance list, starting and stopping VM processes |
 | `Sources/Topwork/ImagePreparer.swift` | Image download, seed ISO |
 | `Sources/Topwork/QCOW2.swift` | qcow2 to raw conversion |

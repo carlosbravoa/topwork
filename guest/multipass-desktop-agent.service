@@ -7,7 +7,7 @@ ExecStart=/usr/local/bin/multipass-desktop-agent
 Restart=always
 RestartSec=2
 DynamicUser=yes
-RestrictAddressFamilies=AF_VSOCK AF_UNIX
+RestrictAddressFamilies=AF_VSOCK AF_UNIX AF_INET AF_INET6
 
 [Install]
 WantedBy=multi-user.target

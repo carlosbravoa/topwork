@@ -17,6 +17,7 @@ struct VMItem: Identifiable, Equatable {
         a.instance.name == b.instance.name && a.pid == b.pid
             && a.instance.settings.summary == b.instance.settings.summary
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
+            && a.instance.settings.portForwards == b.instance.settings.portForwards
     }
 }
 
@@ -64,6 +65,12 @@ final class ManagerModel: ObservableObject {
     @Published var draftName = ""
     @Published var draft = InstanceSettings()
     @Published var draftStartNow = true
+    // The forwarded port being filled in, for the selected virtual machine.
+    @Published var forwardHostPort = ""
+    @Published var forwardGuestPort = ""
+    @Published var forwardAnyAddress = false
+    /// What each running VM's process reports about its forwarded ports, by VM name.
+    @Published var forwardStatus: [String: [PortForwardStatus]] = [:]
     private var timer: Timer?
 
     init(polling: Bool = true) {
@@ -96,6 +103,7 @@ final class ManagerModel: ObservableObject {
         if selection == nil || !items.contains(where: { $0.id == selection }) {
             selection = items.first?.id
         }
+        refreshForwardStatus()
     }
 
     private func refreshRunningState() {
@@ -108,6 +116,47 @@ final class ManagerModel: ObservableObject {
             let pid = InstanceStore.runningPID(items[index].id)
             if items[index].pid != pid { items[index].pid = pid }
         }
+        refreshForwardStatus()
+    }
+
+    private func refreshForwardStatus() {
+        var status: [String: [PortForwardStatus]] = [:]
+        for item in items where item.isRunning && !item.instance.settings.portForwards.isEmpty {
+            if let data = try? Data(contentsOf: item.instance.portForwardStatusURL),
+                let entries = try? JSONDecoder().decode([PortForwardStatus].self, from: data)
+            {
+                status[item.id] = entries
+            }
+        }
+        if status != forwardStatus { forwardStatus = status }
+    }
+
+    /// Adds the port being filled in to the selected virtual machine.
+    func addForward(to name: String) {
+        guard let item = items.first(where: { $0.id == name }),
+            let rule = forwardDraft(for: item.instance.settings)
+        else { return }
+        update(name) { $0.portForwards.append(rule) }
+        forwardHostPort = ""
+        forwardGuestPort = ""
+        forwardAnyAddress = false
+    }
+
+    /// The rule the fields describe, or nil while they do not describe a usable one.
+    /// An empty Mac port means the same number as in Ubuntu.
+    func forwardDraft(for settings: InstanceSettings) -> PortForward? {
+        func port(_ text: String) -> Int? {
+            guard let number = Int(text.trimmingCharacters(in: .whitespaces)),
+                (1...65535).contains(number)
+            else { return nil }
+            return number
+        }
+        guard let guest = port(forwardGuestPort) else { return nil }
+        let hostText = forwardHostPort.trimmingCharacters(in: .whitespaces)
+        guard let host = hostText.isEmpty ? guest : port(hostText),
+            !settings.portForwards.contains(where: { $0.hostPort == host })
+        else { return nil }
+        return PortForward(hostPort: host, guestPort: guest, anyAddress: forwardAnyAddress)
     }
 
     func update(_ name: String, _ change: (inout InstanceSettings) -> Void) {
@@ -351,6 +400,48 @@ private struct VMDetail: View {
                 Text(sharedFoldersNote).font(.caption).foregroundStyle(.secondary)
             }
 
+            Section("Port Forwarding") {
+                ForEach(settings.portForwards, id: \.self) { rule in
+                    HStack {
+                        Image(systemName: "arrow.left.arrow.right")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                "Mac port \(String(rule.hostPort)) → Ubuntu port \(String(rule.guestPort))"
+                            )
+                            if rule.anyAddress {
+                                Text("Open to other computers on the network")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let problem = forwardProblem(rule) {
+                                Text(problem).font(.caption).foregroundStyle(.red)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            model.update(name) { $0.portForwards.removeAll { $0 == rule } }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Stop forwarding this port")
+                    }
+                }
+                HStack {
+                    TextField("Ubuntu port", text: $model.forwardGuestPort, prompt: Text("3000"))
+                        .frame(maxWidth: 170)
+                    TextField("Mac port", text: $model.forwardHostPort, prompt: Text("same"))
+                        .frame(maxWidth: 150)
+                    Spacer()
+                    Button("Add") { model.addForward(to: name) }
+                        .disabled(model.forwardDraft(for: settings) == nil)
+                }
+                Toggle("Let other computers on the network connect", isOn: $model.forwardAnyAddress)
+                Text(
+                    "A program in Ubuntu that listens on the Ubuntu port is reachable on this Mac at localhost and the Mac port, for example http://localhost:3000. Changes apply at once."
+                )
+                .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Display") {
                 LabeledContent(
                     "Graphics",
@@ -388,6 +479,11 @@ private struct VMDetail: View {
         } message: {
             Text("The virtual machine and its disk are moved to the Trash.")
         }
+    }
+
+    private func forwardProblem(_ rule: PortForward) -> String? {
+        guard item.isRunning else { return nil }
+        return model.forwardStatus[name]?.first { $0.hostPort == rule.hostPort }?.error
     }
 
     private var sharedFoldersNote: String {

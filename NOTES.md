@@ -727,6 +727,42 @@ What is not delivered:
 - On 24.04 Xwayland still logs `vrend_clear_surface: Illegal surface 0` at session start,
   with no visible effect.
 
+## Port forwarding
+
+Asked for by the user for the release after 0.1.0: a way to expose ports of the guest for
+people working on web apps, configurable in the manager.
+
+How it works: the VM's process listens on the Mac's port (`PortForwarder.swift`), connects
+to vsock port 5001 in the guest for each connection, sends `connect <port>`, and the guest
+agent connects to that port on the guest's loopback address, answers `ok` and copies both
+ways. The vsock route was chosen over the guest's NAT address because development servers
+listen on `localhost` only by default, and the NAT address does not reach those. The NAT
+address (from `/var/db/dhcpd_leases`, as `scripts/guest-ip.sh` does) is the fallback when
+nothing listens on vsock 5001, which is the case in VMs made with 0.1.0.
+
+The rules are the `portForwards` key of `config.json`. The VM's process watches its
+instance directory and applies changes while running, so the manager only has to save the
+file; it reads back `port-forwards.json` to show a port that could not be opened. A signal
+was not used for this because a VM process of an older version would die of it.
+
+Checked on 2026-12-06 (screen locked, so with `curl` on the Mac and the manager's
+`--snapshot`, not by clicking):
+
+- `pf2604`, created new with this version: a server on `127.0.0.1:8001` in Ubuntu answers
+  at `localhost:18101` on the Mac, added with `--forward` while the VM was still installing.
+- `check2604` and `check2404` with the old agent: a server on all addresses answers, one
+  on `127.0.0.1` does not; after installing the new agent by hand both do.
+- 200 MB through each route arrives with the same SHA-256, at about 500 MB/s. 40 requests
+  at once all answer. `[::1]` works. A rule with `anyAddress` answers on the Mac's LAN
+  address and one without does not.
+- Changing `config.json` while running: removed ports close, new ones open, a changed
+  guest port takes effect. A Mac port in use and port 80 on `localhost` are reported in
+  `port-forwards.json` with the reason.
+
+Not done: UDP; the Add and remove buttons were not clicked by hand (they call the same
+model functions as `--forward` and the config edits above); a client connecting to a
+closed guest port sees the connection close after it opened, not a refusal.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

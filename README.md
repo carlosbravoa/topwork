@@ -3,9 +3,11 @@
 A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
 shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 
-![Ubuntu 24.04 desktop in the app, with neofetch in a terminal](Docs/screenshot.png)
+![Ubuntu 24.04 desktop in the app, with neofetch and glxinfo in a terminal](Docs/screenshot.png)
 
-*The guest display of a GPU-accelerated VM at 2560x1600, saved by the app.*
+*The guest display of a GPU-accelerated VM at 2560x1600, saved by the app. neofetch shows the
+virtual hardware the guest sees; the `glxinfo` lines show that OpenGL is rendered by the Mac's
+GPU through virgl.*
 
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu

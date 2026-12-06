@@ -186,7 +186,8 @@ Same host, `default` instance.
 
 - Delivery of the agent through cloud-init on a fresh instance. The `default` guest got it by
   hand. The rendered `user-data` passes `cloud-init schema`.
-- Behaviour across pause and resume of the VM.
+- Pause and resume was checked later: the connection survives a short pause (see "The guest
+  hung after the Mac slept").
 
 **Design notes**
 
@@ -274,6 +275,41 @@ uses `VZNATNetworkDeviceAttachment` (192.168.64.x). The guest does not care.
 
 See [Docs/Integration note.md](Docs/Integration%20note.md). It is a design note. The only new
 test behind it is the private-queue experiment listed under the open questions.
+
+## The guest hung after the Mac slept
+
+Seen once, on the `default` instance (2026-12-05 to 12-06, times in UTC).
+
+- 12:46 VM started. 12:55 the lid was closed ("Clamshell Sleep" in `pmset -g log`). For the
+  next 14 hours the Mac cycled between maintenance sleep and short dark wakes, with the VM
+  running. 03:03 the Mac woke for use.
+- Carlos used the guest for a few minutes (an `apt install` finished), then it froze.
+- State when examined at 03:07: the display frozen, the guest clock still showing 13:12, the VM
+  XPC service at 400% CPU (all four virtual CPUs spinning), no ping, no SSH, no `pong` on the
+  guest channel. The host had 71% memory free.
+- Pause and Resume from the menu worked at the framework level (CPU went to 0% and back to
+  400%) but did not revive the guest.
+
+The cause is not proven. The sleep cycles are the only unusual event, and the app does nothing
+about host sleep: the VM keeps running through every dark wake and its clock falls 14 hours
+behind.
+
+**Recovery.** Force Stop from the menu, then a restart. The guest booted in 3.2 s with no ext4
+errors, `systemctl is-system-running` says `running`, `dpkg --audit` is clean, and the package
+installed just before the hang is present.
+
+**Fix added.** `VMWindow` now pauses the VM on `NSWorkspace.willSleepNotification` and resumes
+it on `didWakeNotification`. A pause the user made by hand is left alone.
+
+- Not tested through a real sleep. The code compiles and the VM runs with it; the sleep and
+  wake notifications have not fired yet. The next time the lid is closed, the log should show
+  "Host is going to sleep: VM paused" and "Host woke up: VM resumed".
+- Tested by hand instead: Pause, a few seconds, Resume on the healthy guest. The guest came
+  back and the guest channel answered a ping on the same connection.
+- The guest clock does not catch up after a pause: it was 5 s behind the host after a pause of
+  about that length. After a night of sleep it will be hours behind until the guest's time
+  service corrects it, which was not observed. Sending the time over the guest channel would
+  need a privileged agent.
 
 ## Shutdown is not always graceful
 

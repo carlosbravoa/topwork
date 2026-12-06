@@ -18,6 +18,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     private var vm: VZVirtualMachine?
     private var forceStopTimer: Timer?
     private var retina = true
+    /// True while the VM is paused because the Mac is asleep, not because the user paused it.
+    private var pausedForSleep = false
     private var resizeDebounce: Timer?
     let guestChannel = GuestChannel()
     private var stoppedReported = false
@@ -61,6 +63,43 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         ])
         window.contentView = content
         window.center()
+
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(
+            self, selector: #selector(hostWillSleep(_:)),
+            name: NSWorkspace.willSleepNotification, object: nil)
+        workspace.addObserver(
+            self, selector: #selector(hostDidWake(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    // MARK: Host sleep
+
+    // A guest left running while the Mac sleeps keeps getting scheduled during the short
+    // background wakes. After one night of that the guest hung (see NOTES.md). So the VM is
+    // paused for the whole sleep and resumed when the Mac wakes for the user.
+
+    @objc private func hostWillSleep(_ notification: Notification) {
+        guard let vm, vm.canPause else { return }
+        pausedForSleep = true
+        vm.pause { result in
+            switch result {
+            case .success: log("Host is going to sleep: VM paused")
+            case .failure(let error): log("Pause before sleep failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    @objc private func hostDidWake(_ notification: Notification) {
+        guard pausedForSleep, let vm else { return }
+        pausedForSleep = false
+        guard vm.canResume else { return }
+        vm.resume { result in
+            switch result {
+            case .success: log("Host woke up: VM resumed")
+            case .failure(let error): log("Resume after wake failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     var isRunning: Bool {

@@ -91,6 +91,18 @@ Opening the app shows the list of virtual machines.
   stored in the instance directory in the file `guest-password`.
 - **Delete** moves the VM's files to the Trash.
 
+## Roadmap
+
+Planned, not started:
+
+1. **Port forwarding for developers.** A way to expose ports of the guest on the Mac, for
+   people working on web apps and similar, configurable per VM in the manager window.
+   Today the guest is only reachable at its own address on the Mac's private NAT network
+   (`make ip` prints it).
+2. **More Vulkan testing.** Only `vulkaninfo` and `vkcube` have been run so far. Reported
+   and not yet investigated: Firefox does not show a working window in a VM created with
+   the Vulkan option.
+
 ## Building
 
 Requirements:

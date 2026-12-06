@@ -600,26 +600,45 @@ or another kernel. A 64 KB-page kernel was not tried.
 - The config space has to keep its size: `updateDeviceSpecificConfiguration` throws if a
   later update is shorter than the one the device was created with.
 
+**Update, later on 6 December 2026: Vulkan is an option of the app.**
+
+- **One build.** `scripts/build-virglrenderer.sh` now builds virglrenderer's main branch
+  (commit 7b0f9d6) with Venus for every build; 1.3.0 and `UBUNTU_ON_MAC_VENUS` are gone.
+  MoltenVK is copied into the bundle next to libepoxy. OpenGL on the newer renderer is no
+  slower: glmark2 (build, texture, shading) scored 1432, against 1172 for the full run on
+  1.3.0 earlier (different scene sets, so only "not worse").
+- **Setting `vulkan`**, a toggle in the New sheet, available with GPU acceleration on Ubuntu
+  26.04, fixed at creation. `customGPUVulkan` stays as the developer switch for VMs created
+  without it. The Vulkan backend only starts for VMs that have one of the two.
+- **Guest kernel.** With `vulkan`, cloud-init adds `resolute-proposed` (pinned at priority
+  100) and installs `linux-image-generic-hwe-26.04-edge` from it, which today is 7.3.0-10,
+  plus `vulkan-tools`.
+- **Checked on a fresh VM** (`--create vk2604 --release=resolute --vulkan`): install took
+  about 11 minutes and came up on 7.3.0-10 with `+blob_alignment`; no package is upgradable
+  from `-proposed`; `vulkaninfo` shows "Virtio-GPU Venus (Apple M5)" with the stock Mesa;
+  `vkcube` on the desktop at 60 frames/s, 0 device errors, every mapping aligned; virgl
+  OpenGL and the shared folder work; the virtio sound sink and source are there. Over SSH
+  the Vulkan device only shows while a desktop session is logged in (device permissions
+  come with the seat), so the test VM was switched to automatic login.
+
 Open problems, in order of importance:
 
 1. **OpenGL on Vulkan (Zink) does not start on MoltenVK:** "Zink requires the nullDescriptor
    feature". So this does not lift the OpenGL 2.1 limit. KosmicKrisp, the other Vulkan
    driver for Metal, was not tried.
 2. **Only `vkcube` and `vulkaninfo` were run.** No conformance run, no real application, no
-   benchmark, no long run. Sound and the microphone were not re-checked on the 7.3 kernel
-   (`linux-modules-extra` for it was not found in `-proposed`).
-3. **The guest needs kernel 7.2 or later**, which for 26.04 today means `-proposed`. The app
-   does not install it.
-4. The Vulkan build still uses virglrenderer's unreleased main branch and MoltenVK from
-   Homebrew, and is not part of `make dist`.
+   benchmark, no long run, and nobody has looked at it on the screen.
+3. **The kernel comes from `-proposed`**, so it is a kernel still in testing, and the
+   metapackage will follow whatever lands there. When 7.2 or later reaches
+   `resolute-updates` the extra pocket should go.
+4. virglrenderer is an unreleased commit, and MoltenVK comes from Homebrew as built there.
 5. As with OpenGL, the guest's commands run inside the app's process. Not a security
    boundary.
-6. With `customGPUVulkan` on but the normal (non-Vulkan) build, the device still offers the
-   blob features without a Vulkan capset. Not tested.
+6. `customGPUVulkan` on a guest with an older kernel: the desktop works, Vulkan programs
+   fail when a mapping is refused.
 
-State of the test VM `check2604`: automatic login on, kernel 7.3.0-10 from
-`resolute-proposed` (pinned at priority 100, so nothing else comes from there), the old
-patched driver still in `/opt/venus16k`, Mesa's source and build dependencies installed.
+Test VMs: `vk2604` (created with the option, automatic login on) and `check2604` (the spike
+VM: kernel 7.3 added by hand, the old patched driver still in `/opt/venus16k`).
 
 ## Findings
 

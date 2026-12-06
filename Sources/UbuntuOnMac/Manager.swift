@@ -28,7 +28,7 @@ extension InstanceSettings {
 
     var summary: String {
         "\(cpus) CPUs · \(memoryGiB) GB memory · \(diskGiB) GB disk"
-            + (gpuAcceleration ? " · GPU" : "")
+            + (gpuAcceleration ? (vulkan ? " · GPU, Vulkan" : " · GPU") : "")
     }
 
     static let releases: [(codename: String, title: String)] = [
@@ -121,6 +121,10 @@ final class ManagerModel: ObservableObject {
 
     func create(name: String, settings: InstanceSettings, start: Bool) -> Bool {
         do {
+            var settings = settings
+            settings.vulkan =
+                settings.vulkan && settings.gpuAcceleration
+                && InstanceSettings.vulkanReleases.contains(settings.release)
             let instance = try InstanceStore.create(name: name, settings: settings)
             reload()
             selection = instance.name
@@ -351,7 +355,9 @@ private struct VMDetail: View {
                 LabeledContent(
                     "Graphics",
                     value: settings.gpuAcceleration
-                        ? "GPU accelerated (OpenGL)" : "Standard (software rendering)")
+                        ? (settings.vulkan
+                            ? "GPU accelerated (OpenGL, Vulkan)" : "GPU accelerated (OpenGL)")
+                        : "Standard (software rendering)")
                 LabeledContent("Resolution", value: settings.retina ? "Retina (2x)" : "Standard (1x)")
                 Text("Chosen when the virtual machine was created.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -424,6 +430,16 @@ struct NewVMSheet: View {
     private var settings: InstanceSettings { model.draft }
     private func dismiss() { model.showingNewSheet = false }
 
+    private var vulkanAvailable: Bool {
+        settings.gpuAcceleration && InstanceSettings.vulkanReleases.contains(settings.release)
+    }
+    /// Shows off whenever the choice does not apply, without forgetting what was chosen.
+    private var vulkanChoice: Binding<Bool> {
+        Binding(
+            get: { model.draft.vulkan && vulkanAvailable },
+            set: { model.draft.vulkan = $0 })
+    }
+
     private var nameProblem: String? {
         if name.isEmpty { return nil }
         if !InstanceStore.isValidName(name) { return "Use lowercase letters, digits and dashes." }
@@ -459,11 +475,14 @@ struct NewVMSheet: View {
                 Section("Display") {
                     Toggle("GPU acceleration (OpenGL)", isOn: $model.draft.gpuAcceleration)
                         .disabled(!Host.supportsGPUAcceleration)
+                    Toggle("Vulkan (experimental)", isOn: vulkanChoice)
+                        .disabled(!vulkanAvailable)
                     Toggle("Retina resolution", isOn: $model.draft.retina)
                     Text(
-                        Host.supportsGPUAcceleration
-                            ? "These two cannot be changed later."
-                            : "GPU acceleration needs macOS 27. These two cannot be changed later."
+                        (Host.supportsGPUAcceleration ? "" : "GPU acceleration needs macOS 27. ")
+                            + "Vulkan needs GPU acceleration and Ubuntu 26.04, and installs a "
+                            + "newer kernel from the proposed updates. "
+                            + "These cannot be changed later."
                     )
                     .font(.caption).foregroundStyle(.secondary)
                 }

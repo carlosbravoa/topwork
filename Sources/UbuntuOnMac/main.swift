@@ -61,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             width: VMConfig.initialDisplaySize.width,
                             height: VMConfig.initialDisplaySize.height,
                             accelerated: instance.settings.customGPUIsAccelerated,
-                            vulkan: instance.settings.customGPUVulkan)
+                            vulkan: instance.settings.offersVulkan)
                         customDevices.append(gpu.makeConfiguration())
                         // `kill -USR1 <pid>` saves the current frame in the instance directory.
                         let frameURL = instance.directory.appendingPathComponent("frame.png")
@@ -287,7 +287,7 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     exit(ok ? 0 : 1)
 }
 
-// Developer check: `--create <name> [--release=<codename>] [shared folder]` does what the manager's New sheet does
+// Developer check: `--create <name> [--release=<codename>] [--vulkan] [shared folder]` does what the manager's New sheet does
 // with its default values, starts the virtual machine through the helper app, and exits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
     let ok = MainActor.assumeIsolated { () -> Bool in
@@ -297,6 +297,8 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
         for argument in CommandLine.arguments.dropFirst(3) {
             if argument.hasPrefix("--release=") {
                 model.draft.release = String(argument.dropFirst("--release=".count))
+            } else if argument == "--vulkan" {
+                model.draft.vulkan = true
             } else {
                 model.draft.sharedFolders.append(argument)
             }

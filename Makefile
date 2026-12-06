@@ -6,6 +6,7 @@ HELPER   := $(APP)/Contents/Helpers/UbuntuOnMacVM.app
 CONFIG   ?= release
 INSTANCE ?= default
 EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
+MOLTENVK := /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib
 SIGN     := codesign --force --sign - --timestamp=none
 
 .PHONY: build open run dist ip ssh clean
@@ -14,7 +15,7 @@ VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
 
 # Patched virglrenderer for GPU acceleration. Built once.
 $(VIRGL): scripts/build-virglrenderer.sh $(wildcard patches/virglrenderer-*.patch)
-	rm -rf vendor/build/virglrenderer-*
+	rm -rf vendor/build/virglrenderer-* vendor/build/venus-main vendor/venus
 	scripts/build-virglrenderer.sh
 
 # The result is self-contained: it runs on a Mac with no developer tools and no Homebrew.
@@ -27,7 +28,7 @@ build: $(VIRGL)
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
 	cp Resources/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	cp -R guest $(APP)/Contents/Resources/guest
-	# libepoxy is the one library that does not come with macOS. It travels in the bundle.
+	# libepoxy and MoltenVK do not come with macOS. They travel in the bundle.
 	cp $(EPOXY) $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	chmod u+w $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	install_name_tool -id @rpath/libepoxy.0.dylib $(APP)/Contents/Frameworks/libepoxy.0.dylib
@@ -39,12 +40,11 @@ build: $(VIRGL)
 	cp Resources/VM-Info.plist $(HELPER)/Contents/Info.plist
 	mkdir -p $(HELPER)/Contents/Resources
 	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
-	# Vulkan spike (UBUNTU_ON_MAC_VENUS=1): the renderer loads MoltenVK by name from here.
-	if [ "$$UBUNTU_ON_MAC_VENUS" = 1 ]; then \
-		cp /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib $(APP)/Contents/Frameworks/ && \
-		chmod u+w $(APP)/Contents/Frameworks/libMoltenVK.dylib && \
-		$(SIGN) $(APP)/Contents/Frameworks/libMoltenVK.dylib; \
-	fi
+	# Vulkan for the guest: virglrenderer loads MoltenVK by name from here.
+	cp $(MOLTENVK) $(APP)/Contents/Frameworks/libMoltenVK.dylib
+	chmod u+w $(APP)/Contents/Frameworks/libMoltenVK.dylib
+	install_name_tool -id @rpath/libMoltenVK.dylib $(APP)/Contents/Frameworks/libMoltenVK.dylib
+	$(SIGN) $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	$(SIGN) $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	$(SIGN) --entitlements Resources/entitlements.plist $(HELPER)
 	$(SIGN) --entitlements Resources/entitlements.plist $(APP)

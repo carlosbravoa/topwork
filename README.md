@@ -27,7 +27,8 @@ Everything in this README was run on one machine only:
 | macOS | 27.0 (build 26A428) |
 | Guest | Ubuntu 24.04.5 LTS arm64 (the `noble` cloud image, desktop installed by cloud-init), kernel 6.8.0-155-generic, GNOME 46 on Wayland, Mesa 25.2.8 |
 | Guest | Ubuntu 26.04.1 LTS arm64 (the `resolute` cloud image, same setup), kernel 7.0.0-44-generic, GNOME 50 on Wayland, Mesa 26.2.4 |
-| Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer 1.3.0 |
+| Guest (Vulkan option) | Ubuntu 26.04.1 with kernel 7.3.0-10-generic from `resolute-proposed`, Mesa 26.2.4: `vulkaninfo` and `vkcube` only |
+| Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer main (commit 7b0f9d6), MoltenVK 1.4.2 |
 
 Not tested, so do not rely on it:
 
@@ -60,8 +61,8 @@ Silicon; see above for what was tested) are:
    then allow it under System Settings > Privacy & Security > "Open Anyway", or run
    `xattr -dr com.apple.quarantine "/Applications/Ubuntu on Mac.app"`.
 
-The app carries everything it needs: the only library outside macOS it uses (libepoxy) is
-inside the bundle, and qcow2 images are converted by the app itself. At run time it uses only
+The app carries everything it needs: the two libraries outside macOS it uses (libepoxy and
+MoltenVK) are inside the bundle, and qcow2 images are converted by the app itself. At run time it uses only
 `hdiutil`, which ships with macOS. The Ubuntu image is downloaded on first use.
 
 ## Using the app
@@ -69,7 +70,7 @@ inside the bundle, and qcow2 images are converted by the app itself. At run time
 Opening the app shows the list of virtual machines.
 
 - **New** (the + button): name, Ubuntu release, CPUs, memory, disk size, Retina display, GPU
-  acceleration, and an optional folder of the Mac to share. The first start downloads the
+  acceleration, Vulkan (experimental, see below), and an optional folder of the Mac to share. The first start downloads the
   Ubuntu arm64 cloud image (24.04: about 600 MB, 26.04: about 900 MB; checksum verified, cached in
   `~/Library/Caches/UbuntuOnMac`), then installs the desktop in the guest and reboots.
   That took 10 to 13 minutes here; the window shows the text console meanwhile.
@@ -91,9 +92,11 @@ Requirements:
 
 - Apple Silicon Mac with macOS 27 (the only version tried)
 - Swift from the Command Line Tools (`xcode-select --install`); 6.4.2 was used
-- Build tools and libepoxy for virglrenderer, which backs the GPU device:
-  `brew install libepoxy meson ninja pkgconf`. The first `make build` downloads
-  virglrenderer 1.3.0, applies the patches in `patches/` and builds it into `vendor/`
+- Build tools and libraries for virglrenderer, which backs the GPU device:
+  `brew install libepoxy meson ninja pkgconf vulkan-headers vulkan-loader molten-vk`.
+  The first `make build` downloads virglrenderer (main branch, commit 7b0f9d6; the 1.3.0
+  release cannot do Vulkan on macOS), applies the patches in `patches/` and builds it into
+  `vendor/`
 - An SSH public key in `~/.ssh` (optional, for `make ssh`): `ssh-keygen -t ed25519`
 
 `qemu-img` is no longer needed.
@@ -196,9 +199,19 @@ the guest display follows the window size. The guest must have been created with
 the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's display, which
 stays attached because the framework only forwards keyboard and pointer when it is there.
 `customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
-second window, main window, and acceleration. `customGPUVulkan` belongs to an unfinished
-experiment that gives the guest Vulkan; it needs a special build and a guest kernel 7.2 or
-later (for Ubuntu 26.04 that is 7.3 from `resolute-proposed`). See [NOTES.md](NOTES.md).
+second window, main window, and acceleration. `customGPUVulkan` offers the Vulkan features to a VM
+that was created without the Vulkan option; its kernel is then yours to take care of.
+
+### Vulkan (experimental)
+
+The **Vulkan** option in the New sheet (`"vulkan": true`) gives the guest Vulkan 1.4 through
+Mesa's Venus driver, virglrenderer and MoltenVK. It needs GPU acceleration and Ubuntu 26.04,
+and is chosen when the VM is created, because the guest needs Linux 7.2 or later: the Mac
+maps GPU memory in 16 KB pages and older kernels do not tell Mesa. Ubuntu 26.04 ships 7.0, so
+the first boot adds the `resolute-proposed` pocket, pinned so that nothing is taken from it
+by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
+kernel still in testing. Only `vulkaninfo` and `vkcube` have been run. OpenGL through Vulkan
+(Zink) does not work on MoltenVK. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The
@@ -227,6 +240,6 @@ instance directory.
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
 | `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
 | `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |
-| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `build-virglrenderer-venus.sh` (Vulkan experiment); `make-icon.swift` |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |

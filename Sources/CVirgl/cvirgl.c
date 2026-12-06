@@ -90,12 +90,8 @@ uint32_t vg_gl_error(void) { return CGLGetCurrentContext() ? glGetError() : 0; }
 bool vg_has_vulkan(void) { return vulkan_running; }
 
 static struct virgl_renderer_callbacks callbacks = {
-#ifdef CVIRGL_VENUS
     .version = 3,
     .write_context_fence = write_context_fence,
-#else
-    .version = 1,
-#endif
     .write_fence = write_fence,
     .create_gl_context = create_context,
     .destroy_gl_context = destroy_context,
@@ -115,9 +111,7 @@ int vg_init(bool vulkan)
     if (CGLChoosePixelFormat(attributes, &pixel_format, &count) != kCGLNoError) return -1;
     if (CGLCreateContext(pixel_format, NULL, &root_context) != kCGLNoError) return -2;
     int flags = 0;
-#ifdef CVIRGL_VENUS
     if (vulkan) flags = VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER;
-#endif
     int result = virgl_renderer_init(&cookie, flags, &callbacks);
     if (result != 0 && flags != 0) {
         // Fall back to OpenGL only.

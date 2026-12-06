@@ -123,6 +123,7 @@ struct ImagePreparer {
             .replacingOccurrences(of: "@@DISPLAY_SCALE@@", with: instance.settings.retina ? "2" : "1")
             .replacingOccurrences(
                 of: "@@GPU_ACCELERATION@@", with: instance.settings.gpuAcceleration ? "1" : "0")
+            .replacingOccurrences(of: "@@VULKAN@@", with: instance.settings.vulkan ? "1" : "0")
             .replacingOccurrences(
                 of: "@@SCALE_HELPER_B64@@", with: try base64("multipass-desktop-scale.py"))
             .replacingOccurrences(

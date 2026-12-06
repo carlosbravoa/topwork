@@ -45,9 +45,16 @@ struct InstanceSettings: Codable {
     var customGPUOnly = false
     /// With `customGPU`: offers OpenGL acceleration (virgl) to the guest.
     var customGPU3D = false
-    /// Vulkan spike (not working yet): also offers blob resources, context types and a
-    /// host-visible memory region on the GPU device, which the guest's Venus driver needs.
+    /// Experimental: Vulkan for the guest (Venus on MoltenVK), on top of `gpuAcceleration`.
+    /// Chosen when the instance is created: the guest then gets a kernel that knows about
+    /// the Mac's 16 KB pages (7.2 or later; for Ubuntu 26.04, 7.3 from resolute-proposed).
+    var vulkan = false
+    /// Developer switch: offers the Vulkan features on the GPU device of an instance that was
+    /// created without `vulkan`. The guest kernel is then yours to take care of.
     var customGPUVulkan = false
+    /// Releases whose Mesa can place Vulkan memory on 16 KB boundaries.
+    static let vulkanReleases: Set<String> = ["resolute"]
+    var offersVulkan: Bool { customGPUIsAccelerated && (vulkan || customGPUVulkan) }
 
     var usesCustomGPU: Bool { gpuAcceleration || customGPU }
     var customGPUIsMainDisplay: Bool { gpuAcceleration || (customGPU && customGPUOnly) }
@@ -71,6 +78,7 @@ struct InstanceSettings: Codable {
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU
         customGPUOnly = try c.decodeIfPresent(Bool.self, forKey: .customGPUOnly) ?? customGPUOnly
         customGPU3D = try c.decodeIfPresent(Bool.self, forKey: .customGPU3D) ?? customGPU3D
+        vulkan = try c.decodeIfPresent(Bool.self, forKey: .vulkan) ?? vulkan
         customGPUVulkan =
             try c.decodeIfPresent(Bool.self, forKey: .customGPUVulkan) ?? customGPUVulkan
     }

@@ -79,6 +79,17 @@ runcmd:
       echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT video=Virtual-1:d"' > /etc/default/grub.d/99-multipass-desktop-gpu.cfg
       update-grub
     fi
+  # Vulkan needs a kernel that tells Mesa about the host's 16 KB pages: Linux 7.2 or later.
+  # For this release that is the newer kernel in -proposed. Only that kernel comes from
+  # there: the pocket is pinned below the others.
+  - |
+    if [ "@@VULKAN@@" = "1" ]; then
+      release=$(. /etc/os-release && echo "$VERSION_CODENAME")
+      printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s-proposed\nComponents: main restricted universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$release" > /etc/apt/sources.list.d/ubuntu-on-mac-proposed.sources
+      printf 'Package: *\nPin: release a=%s-proposed\nPin-Priority: 100\n' "$release" > /etc/apt/preferences.d/ubuntu-on-mac-proposed
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -t "$release-proposed" "linux-image-generic-hwe-$(. /etc/os-release && echo "$VERSION_ID")-edge" vulkan-tools || true
+    fi
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
   - systemctl daemon-reload

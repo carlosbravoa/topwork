@@ -1,31 +1,38 @@
 #!/bin/sh
-# Builds virglrenderer for the prototype GPU device, as a static library in vendor/virglrenderer.
+# Builds virglrenderer for the app's GPU device, as a static library in vendor/virglrenderer,
+# with OpenGL (virgl) and Vulkan (Venus) for the guest.
 # The Homebrew build cannot be used as it is: it needs the patches in patches/ to work on
-# Apple's OpenGL.
+# Apple's OpenGL. The last release, 1.3.0, cannot run Venus on macOS; the main branch can:
+# its render server runs as a thread of the app (-Drender-server-mode=thread) and shares
+# memory by pointer instead of by Linux file descriptors.
 #
-# Needs: brew install libepoxy meson ninja pkgconf
+# Needs: brew install libepoxy meson ninja pkgconf vulkan-headers vulkan-loader molten-vk
 set -eu
-version=1.3.0
+commit=7b0f9d6   # main, 1 December 2026
 root=$(cd "$(dirname "$0")/.." && pwd)
 work="$root/vendor/build"
 prefix="$root/vendor/virglrenderer"
+needs="brew install libepoxy meson ninja pkgconf vulkan-headers vulkan-loader molten-vk"
 
 for tool in meson ninja pkg-config git python3; do
-    command -v "$tool" >/dev/null || { echo "Missing $tool. Run: brew install libepoxy meson ninja pkgconf" >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "Missing $tool. Run: $needs" >&2; exit 1; }
 done
-pkg-config --exists epoxy || { echo "Missing libepoxy. Run: brew install libepoxy" >&2; exit 1; }
+for library in epoxy vulkan; do
+    pkg-config --exists "$library" || { echo "Missing $library. Run: $needs" >&2; exit 1; }
+done
 
 mkdir -p "$work"
-# The build generates code with a Python script that needs PyYAML.
+# The build generates code with Python scripts that need PyYAML and Mako.
 [ -x "$work/venv/bin/python3" ] || python3 -m venv "$work/venv"
-"$work/venv/bin/python3" -c 'import yaml' 2>/dev/null || "$work/venv/bin/pip" -q install pyyaml
+"$work/venv/bin/python3" -c 'import yaml, mako' 2>/dev/null \
+    || "$work/venv/bin/pip" -q install pyyaml mako
 PATH="$work/venv/bin:$PATH"
 export PATH
 
-src="$work/virglrenderer-$version"
+src="$work/virglrenderer-$commit"
 if [ ! -d "$src" ]; then
-    git clone -q --depth 1 --branch "$version" \
-        https://gitlab.freedesktop.org/virgl/virglrenderer.git "$src"
+    git clone -q https://gitlab.freedesktop.org/virgl/virglrenderer.git "$src"
+    git -C "$src" checkout -q "$commit"
     for patch in "$root"/patches/virglrenderer-*.patch; do
         echo "Applying $(basename "$patch")"
         git -C "$src" apply "$patch"
@@ -33,8 +40,9 @@ if [ ! -d "$src" ]; then
 fi
 
 rm -rf "$src/build" "$prefix"
-meson setup "$src/build" "$src" --buildtype=release -Ddefault_library=static \
-    -Dtests=false --prefix="$prefix" >/dev/null
+meson setup "$src/build" "$src" --buildtype=release -Ddefault_library=static -Dtests=false \
+    -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread \
+    --prefix="$prefix" >/dev/null
 meson compile -C "$src/build" >/dev/null
 meson install -C "$src/build" >/dev/null
-echo "virglrenderer $version installed in $prefix"
+echo "virglrenderer ($commit, with Venus) installed in $prefix"

@@ -116,17 +116,24 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             // events_read bit 0 is VIRTIO_GPU_EVENT_DISPLAY. The guest acknowledges by writing
             // events_clear, which this API does not show us, so the bit stays set. That only
             // means every later change makes the guest ask again, which is what we want.
-            var data = Data(count: 16)
-            data.storeLE(UInt32(1), at: 0)
-            data.storeLE(UInt32(1), at: 8)
-            if accelerated { data.storeLE(capsetCount, at: 12) }
             device.update(
-                VZVirtioDeviceSpecificConfiguration(configurationData: data)
+                VZVirtioDeviceSpecificConfiguration(configurationData: configData(events: 1))
             ) { error in
                 if let error { log("Custom GPU: display change failed: \(error.localizedDescription)") }
             }
             log("Custom GPU: display is now \(newWidth)x\(newHeight)")
         }
+    }
+
+    /// struct virtio_gpu_config: events_read, events_clear, num_scanouts, num_capsets,
+    /// blob_alignment. Later updates must have the size the device was created with.
+    private func configData(events: UInt32) -> Data {
+        var data = Data(count: 20)
+        data.storeLE(events, at: 0)
+        data.storeLE(UInt32(1), at: 8)
+        if accelerated { data.storeLE(capsetCount, at: 12) }  // VIRGL, VIRGL2, maybe VENUS
+        if vulkan { data.storeLE(UInt32(vm_page_size), at: 16) }
+        return data
     }
 
     func makeConfiguration() -> VZCustomVirtioDeviceConfiguration {
@@ -135,24 +142,23 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         config.pciClassID = 0x03  // display controller
         config.pciSubclassID = 0x80  // other
         config.virtioQueueCount = 2  // control, cursor
-        // struct virtio_gpu_config: events_read, events_clear, num_scanouts, num_capsets
-        var data = Data(count: 16)
-        data.storeLE(UInt32(1), at: 8)
         if accelerated {
-            data.storeLE(capsetCount, at: 12)  // capsets: VIRGL, VIRGL2, maybe VENUS
             config.optionalFeatures.subset0 |= 1  // VIRTIO_GPU_F_VIRGL
         }
         if vulkan {
             // VIRTIO_GPU_F_RESOURCE_BLOB (3), VIRTIO_GPU_F_CONTEXT_INIT (4), and the
             // host-visible region, VIRTIO_GPU_SHM_ID_HOST_VISIBLE (1).
-            config.optionalFeatures.subset0 |= 1 << 3 | 1 << 4
+            // VIRTIO_GPU_F_BLOB_ALIGNMENT (5): the Mac maps memory into the guest in 16 KB
+            // pages, the guest counts in 4 KB ones. A guest with Linux 7.2 or later passes
+            // this value on to Mesa, which then sizes and places its blobs to fit.
+            config.optionalFeatures.subset0 |= 1 << 3 | 1 << 4 | 1 << 5
             config.sharedMemoryRegions = [
                 VZVirtioSharedMemoryRegionConfiguration(
                     regionID: 1, size: Self.hostVisibleRegionSize)
             ]
         }
         config.deviceSpecificConfiguration = VZVirtioDeviceSpecificConfiguration(
-            configurationData: data)
+            configurationData: configData(events: 0))
         let provider = VZCustomVirtioDeviceDelegateProvider(deviceQueue: queue, delegate: self)
         self.provider = provider
         config.provider = provider

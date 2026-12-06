@@ -540,9 +540,8 @@ deviceName = Virtio-GPU Venus (Apple M5)    apiVersion = 1.4.343
 driverName = venus                          driverInfo = Mesa 26.2.4
 ```
 
-and `vkcube --c 300` (Wayland) runs its 300 frames and exits with status 0. It is not usable
-yet: the desktop itself breaks while the Vulkan features are switched on (below), so no
-Vulkan picture has been seen, and nothing was measured. Done unattended, over SSH.
+and `vkcube --c 300` (Wayland) runs its 300 frames and exits with status 0. At that point the desktop itself broke while the Vulkan features were on; that is fixed,
+see the update below. Done unattended, over SSH.
 
 How it is put together:
 
@@ -578,26 +577,49 @@ succeeded. So a stock Ubuntu should work once its kernel is 7.2 or later and the
 offers the feature (not implemented yet); until then the guest needs a one-line Mesa change
 or another kernel. A 64 KB-page kernel was not tried.
 
+**Update, 6 December 2026: the desktop and Vulkan now run together, on a stock guest.**
+`vkcube` draws on the GNOME desktop at the display's 60 frames/s, with no device errors
+(frame dump checked, over SSH; nobody has looked at it on the screen).
+
+- **Why the desktop went black.** Not blobs. `virgl_renderer_fill_caps` asks Apple's OpenGL
+  for values it does not know and leaves `GL_INVALID_ENUM` pending in the current context.
+  virglrenderer checks `glGetError` after every guest command and, once it sees an error,
+  refuses that context for good (hence "failed to dispatch END_TRANSFERS: 22" for a command
+  that does nothing). Without context types the guest fetches the capset before it has a
+  context, so the error landed where nobody looked. With `VIRTIO_GPU_F_CONTEXT_INIT` it
+  fetches it later, and the error landed in gnome-shell's context. `vg_fill_caps` now
+  clears the errors. `UBUNTU_ON_MAC_GL_PROBE=1` logs which device command leaves a GL
+  error; that is how this was found.
+- **`VIRTIO_GPU_F_BLOB_ALIGNMENT` (bit 5) is offered**, with `blob_alignment` = 16384 in the
+  device configuration (offset 16). Linux has the feature from 7.2 (checked in the kernel
+  source: absent in 7.1, present in 7.2 and 7.3).
+- **Stock Ubuntu 26.04 works with kernel 7.3.** `linux-image-7.3.0-10-generic` from
+  `resolute-proposed` logs `+blob_alignment`, and the unmodified Mesa 26.2.4 then places
+  every blob on a 16 KB boundary. No patched driver, no `VK_ICD_FILENAMES`. On the 7.0
+  kernel the patched driver in `/opt/venus16k` is still needed.
+- The config space has to keep its size: `updateDeviceSpecificConfiguration` throws if a
+  later update is shorter than the one the device was created with.
+
 Open problems, in order of importance:
 
-1. **The desktop breaks when blob resources are offered.** With the Vulkan switch on,
-   gnome-shell's OpenGL (virgl) context reports GL error 1280 and
-   `context 2 failed to dispatch END_TRANSFERS: 22`, the guest kernel logs failed commands,
-   and the display stays black. It happens with virglrenderer 1.3.0 and main, before any
-   Vulkan use. Not diagnosed. Until it is fixed, Vulkan and a working desktop exclude each
-   other.
-2. **No Vulkan picture verified**, for that reason. Presenting Venus frames to the
-   compositor is untested.
-3. **OpenGL on Vulkan (Zink) does not start on MoltenVK:** "Zink requires the nullDescriptor
+1. **OpenGL on Vulkan (Zink) does not start on MoltenVK:** "Zink requires the nullDescriptor
    feature". So this does not lift the OpenGL 2.1 limit. KosmicKrisp, the other Vulkan
    driver for Metal, was not tried.
-4. `VIRTIO_GPU_F_BLOB_ALIGNMENT` is not offered yet, and a 7.2 kernel was not tried.
-5. The Vulkan build links MoltenVK from Homebrew by hand; it is not part of `make dist`.
-6. As with OpenGL, the guest's commands run inside the app's process. Not a security
+2. **Only `vkcube` and `vulkaninfo` were run.** No conformance run, no real application, no
+   benchmark, no long run. Sound and the microphone were not re-checked on the 7.3 kernel
+   (`linux-modules-extra` for it was not found in `-proposed`).
+3. **The guest needs kernel 7.2 or later**, which for 26.04 today means `-proposed`. The app
+   does not install it.
+4. The Vulkan build still uses virglrenderer's unreleased main branch and MoltenVK from
+   Homebrew, and is not part of `make dist`.
+5. As with OpenGL, the guest's commands run inside the app's process. Not a security
    boundary.
+6. With `customGPUVulkan` on but the normal (non-Vulkan) build, the device still offers the
+   blob features without a Vulkan capset. Not tested.
 
-State of the test VM `check2604`: automatic login on, the patched driver in `/opt/venus16k`,
-Mesa's source and build dependencies installed, `customGPUVulkan` back to false.
+State of the test VM `check2604`: automatic login on, kernel 7.3.0-10 from
+`resolute-proposed` (pinned at priority 100, so nothing else comes from there), the old
+patched driver still in `/opt/venus16k`, Mesa's source and build dependencies installed.
 
 ## Findings
 

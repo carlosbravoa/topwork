@@ -197,8 +197,8 @@ the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's dis
 stays attached because the framework only forwards keyboard and pointer when it is there.
 `customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
 second window, main window, and acceleration. `customGPUVulkan` belongs to an unfinished
-experiment that gives the guest Vulkan; it needs a special build and currently breaks the
-desktop. See [NOTES.md](NOTES.md).
+experiment that gives the guest Vulkan; it needs a special build and a guest kernel 7.2 or
+later (for Ubuntu 26.04 that is 7.3 from `resolute-proposed`). See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The

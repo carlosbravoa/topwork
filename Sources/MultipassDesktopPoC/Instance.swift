@@ -33,15 +33,22 @@ struct InstanceSettings: Codable {
     /// false: one guest pixel per point, stretched by the host. Softer, but a quarter of the
     /// pixels to render and no help needed from the guest.
     var retina = true
-    /// Prototype: adds a second, app-implemented virtio-gpu device and shows it in its own
-    /// window. Needs macOS 27.
+    /// OpenGL acceleration for the guest, through the app's own GPU device and virglrenderer.
+    /// Needs macOS 27. Chosen when the instance is created: the guest is then set up to use
+    /// that device as its display (kernel parameter `video=Virtual-1:d`).
+    var gpuAcceleration = false
+    /// Developer switches for the GPU device. `gpuAcceleration` implies all three.
+    /// `customGPU` alone adds the device in 2D mode and shows it in a second window.
     var customGPU = false
-    /// Prototype: with `customGPU`, shows the app's device in the main window instead of the
-    /// framework's display. The framework's display stays attached, because input depends on
-    /// it; the guest has to ignore it (kernel parameter `video=Virtual-1:d`).
+    /// With `customGPU`: shows the app's device in the main window instead of the framework's
+    /// display. The framework's display stays attached, because input depends on it.
     var customGPUOnly = false
-    /// Prototype: with `customGPU`, offers OpenGL acceleration (virgl) to the guest.
+    /// With `customGPU`: offers OpenGL acceleration (virgl) to the guest.
     var customGPU3D = false
+
+    var usesCustomGPU: Bool { gpuAcceleration || customGPU }
+    var customGPUIsMainDisplay: Bool { gpuAcceleration || (customGPU && customGPUOnly) }
+    var customGPUIsAccelerated: Bool { gpuAcceleration || (customGPU && customGPU3D) }
 
     init() {}
 
@@ -56,6 +63,8 @@ struct InstanceSettings: Codable {
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
+        gpuAcceleration =
+            try c.decodeIfPresent(Bool.self, forKey: .gpuAcceleration) ?? gpuAcceleration
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU
         customGPUOnly = try c.decodeIfPresent(Bool.self, forKey: .customGPUOnly) ?? customGPUOnly
         customGPU3D = try c.decodeIfPresent(Bool.self, forKey: .customGPU3D) ?? customGPU3D
@@ -133,5 +142,89 @@ struct Instance {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(settings).write(to: configURL, options: .atomic)
+    }
+}
+
+/// The instances on disk, and which of them are running.
+///
+/// Each running VM is its own process (the VM helper app). It records its process ID in
+/// `vm.pid` in the instance directory, which is how the manager finds it.
+enum InstanceStore {
+    static func names() -> [String] {
+        let fm = FileManager.default
+        let entries = (try? fm.contentsOfDirectory(atPath: Instance.supportDirectory.path)) ?? []
+        return entries.filter {
+            fm.fileExists(
+                atPath: Instance.supportDirectory.appendingPathComponent("\($0)/config.json").path)
+        }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Lowercase letters, digits and dashes: the name is also the guest's host name.
+    static func isValidName(_ name: String) -> Bool {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+        return !name.isEmpty && name.count <= 40 && name.allSatisfy(allowed.contains)
+            && !name.hasPrefix("-") && !name.hasSuffix("-")
+    }
+
+    static func exists(_ name: String) -> Bool {
+        FileManager.default.fileExists(
+            atPath: Instance.supportDirectory.appendingPathComponent(name).path)
+    }
+
+    static func create(name: String, settings: InstanceSettings) throws -> Instance {
+        guard isValidName(name) else {
+            throw PoCError("Use lowercase letters, digits and dashes for the name.")
+        }
+        guard !exists(name) else { throw PoCError("A virtual machine named \(name) already exists.") }
+        var instance = Instance(
+            name: name, directory: Instance.supportDirectory.appendingPathComponent(name),
+            settings: settings)
+        try FileManager.default.createDirectory(
+            at: instance.directory, withIntermediateDirectories: true)
+        instance.settings.macAddress = VZMACAddress.randomLocallyAdministered().string
+        try instance.save()
+        return instance
+    }
+
+    static func pidURL(_ name: String) -> URL {
+        Instance.supportDirectory.appendingPathComponent("\(name)/vm.pid")
+    }
+
+    /// The process that runs the instance, if it is alive.
+    static func runningPID(_ name: String) -> pid_t? {
+        guard let text = try? String(contentsOf: pidURL(name), encoding: .utf8),
+            let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
+            kill(pid, 0) == 0
+        else { return nil }
+        return pid
+    }
+
+    /// Moves the instance to the Trash, disk included.
+    static func trash(_ name: String) throws {
+        guard runningPID(name) == nil else {
+            throw PoCError("Shut the virtual machine down before deleting it.")
+        }
+        try FileManager.default.trashItem(
+            at: Instance.supportDirectory.appendingPathComponent(name), resultingItemURL: nil)
+    }
+
+    /// Grows the raw disk to the size in the settings. The guest extends its root partition
+    /// on the next boot. Shrinking is not supported.
+    static func growDiskIfNeeded(_ instance: Instance) throws {
+        guard instance.settings.diskPath == nil,
+            FileManager.default.fileExists(atPath: instance.diskURL.path)
+        else { return }
+        let wanted = UInt64(instance.settings.diskGiB) << 30
+        let handle = try FileHandle(forWritingTo: instance.diskURL)
+        defer { try? handle.close() }
+        if try handle.seekToEnd() < wanted { try handle.truncate(atOffset: wanted) }
+    }
+
+    static func diskSizeGiB(_ instance: Instance) -> Int? {
+        guard
+            let size = try? FileManager.default.attributesOfItem(atPath: instance.diskURL.path)[
+                .size] as? UInt64
+        else { return nil }
+        return Int(size >> 30)
     }
 }

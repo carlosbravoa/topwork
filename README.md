@@ -3,26 +3,68 @@
 A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
 shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 
-It runs standalone, next to Multipass, and does not touch `multipassd`. The spec is in
+It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
+with the guest, and on macOS 27 gives the guest OpenGL acceleration through its own virtio-gpu
+device. It started as a proof of concept for a Multipass desktop window and still carries that
+name; it runs standalone and does not touch `multipassd`. The original spec is in
 [Docs](Docs/Spec%20Multipass%20desktop%20window%20on%20macOS%20(PoC).md); findings are in
 [NOTES.md](NOTES.md), and the path to a `multipassd` integration is in the
 [integration note](Docs/Integration%20note.md).
 
-## Requirements
+## Install (no developer tools needed)
+
+`make dist` produces `build/MultipassDesktopPoC.dmg`. On the target Mac (Apple Silicon,
+macOS 14 or later; GPU acceleration needs macOS 27):
+
+1. Open the disk image and drag the app to Applications.
+2. The app is signed ad hoc, not with a Developer ID, and is not notarized. macOS blocks the
+   first launch of a copy that was downloaded or sent over the network. Either open it once,
+   then allow it under System Settings > Privacy & Security > "Open Anyway", or run
+   `xattr -dr com.apple.quarantine /Applications/MultipassDesktopPoC.app`.
+
+The app carries everything it needs: the only library outside macOS it uses (libepoxy) is
+inside the bundle, and qcow2 images are converted by the app itself. At run time it uses only
+`hdiutil`, which ships with macOS. The Ubuntu image is downloaded on first use.
+
+## Using the app
+
+Opening the app shows the list of virtual machines.
+
+- **New** (the + button): name, Ubuntu release, CPUs, memory, disk size, Retina display, GPU
+  acceleration, and an optional folder of the Mac to share. The first start downloads the
+  Ubuntu 24.04 arm64 cloud image (about 600 MB, checksum verified, cached in
+  `~/Library/Caches/MultipassDesktopPoC`), then installs the desktop in the guest and reboots.
+  That took about 13 minutes here; the window shows the text console meanwhile.
+- **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
+  with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
+  window or Shut Down asks the guest to shut down, and stops it by force after 30 seconds.
+- **Resources**: CPUs, memory and disk size. Changes apply at the next start; the disk can
+  only grow.
+- **Shared Folders**: add or remove folders of the Mac. They appear in the guest under
+  `/mnt/host` (one folder: directly there; several: one subfolder each), and as `~/Host` in
+  VMs created by this version. Changes apply at the next start.
+- **Access**: log in as `ubuntu`. "Copy Password" copies the generated password, which is
+  stored in the instance directory in the file `guest-password`.
+- **Delete** moves the VM's files to the Trash.
+
+## Building
+
+Requirements:
 
 - Apple Silicon Mac, macOS 14 or later
 - Swift 5.9+ (Xcode or the Command Line Tools: `xcode-select --install`)
-- `qemu-img`, to convert the Ubuntu cloud image: `brew install qemu`
-- Build tools and libepoxy for virglrenderer, which backs the prototype GPU device:
+- Build tools and libepoxy for virglrenderer, which backs the GPU device:
   `brew install libepoxy meson ninja pkgconf`. The first `make build` downloads
   virglrenderer 1.3.0, applies the patches in `patches/` and builds it into `vendor/`
 - An SSH public key in `~/.ssh` (optional, for `make ssh`): `ssh-keygen -t ed25519`
 
-## Usage
+`qemu-img` is no longer needed.
 
 ```sh
 make build   # swift build, assemble build/MultipassDesktopPoC.app, sign ad hoc
+make open    # build, then open the manager
 make run     # build, then run the default instance with logs in the terminal
+make dist    # build, then create build/MultipassDesktopPoC.dmg
 make ssh     # open a shell in the running guest
 make ip      # print the guest's IP address
 make clean
@@ -30,21 +72,24 @@ make clean
 
 Use `INSTANCE=name` with `run`, `ssh` and `ip` to work with another instance.
 
-The first `make run` downloads the Ubuntu 24.04 arm64 cloud image (about 600 MB, checksum
-verified, cached in `~/Library/Caches/MultipassDesktopPoC`), converts it to a raw disk and
-builds the cloud-init seed ISO. The first boot then installs `ubuntu-desktop-minimal` and
-reboots into the GDM login screen. That takes several minutes; the window shows the text
-console meanwhile.
-
-Log in as `ubuntu`. The password is generated on first run and stored in the instance
-directory, in the file `guest-password`.
-
-Closing the window, quitting the app or pressing Ctrl-C in the terminal asks the guest to shut
-down, and stops it by force after 30 seconds.
+The bundle holds the manager and, in `Contents/Helpers/MultipassDesktopVM.app`, the same
+binary as a second app. Started with an instance name it runs that VM; started with no
+argument it shows the manager. A VM started by the manager logs to `vm.log` in its instance
+directory and records its process in `vm.pid`.
 
 A guest agent connects to the app over vsock as soon as the guest boots. The app pings it on
 each connection and logs `Guest channel: received pong`. "Virtual Machine > Ping Guest Agent"
 sends another ping.
+
+Aids for development and for testing without a screen:
+
+| Command | Effect |
+| --- | --- |
+| `<binary> --create <name> [folder]` | Creates an instance like the New sheet does |
+| `<binary> --snapshot manager\|new\|<instance> <png>` | Renders a manager screen to a file |
+| `<binary> --convert-qcow2 <image> <raw>` | Runs the built-in qcow2 converter |
+| `kill -USR1 <VM pid>` | Writes the current frame to `frame.png` in the instance directory (GPU device only) |
+| `kill -USR2 <VM pid>` | Cycles the VM window through test sizes |
 
 ## Booting a copy of a Multipass instance
 
@@ -84,7 +129,8 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
 | `seed.iso` | cloud-init NoCloud seed (`user-data`, `meta-data`) |
 | `machine-id` | `VZGenericMachineIdentifier` |
 | `guest-password` | Password of the `ubuntu` user |
-| `share/` | Default shared folder, mounted at `/mnt/host` in the guest |
+| `share/` | Default shared folder, used when `sharedFolders` is empty |
+| `vm.pid`, `vm.log` | Process and log of the running VM |
 
 `config.json` is created on first run. All keys are optional:
 
@@ -98,6 +144,7 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
   "seedPath": "/path/to/cloud-init.iso",
   "sharedFolders": ["~/Projects"],
   "retina": true,
+  "gpuAcceleration": false,
   "customGPU": false,
   "customGPUOnly": false,
   "customGPU3D": false,
@@ -105,11 +152,13 @@ Each instance lives in `~/Library/Application Support/MultipassDesktopPoC/<insta
 }
 ```
 
-`customGPU: true` (macOS 27) adds a prototype virtio-gpu device implemented by the app and
-shows it in a second window. With `customGPUOnly: true` as well, it is shown in the
-main window instead, fixed at 1920x1200; the guest then needs the kernel parameter
-`video=Virtual-1:d` so it ignores the framework's display, which stays attached for input. `customGPU3D: true` adds OpenGL acceleration for the
-guest through virglrenderer. See [NOTES.md](NOTES.md).
+`gpuAcceleration: true` (macOS 27; the default for VMs created in the manager there) shows the
+guest on the app's own virtio-gpu device with OpenGL acceleration through virglrenderer, and
+the guest display follows the window size. The guest must have been created with it, or have
+the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's display, which
+stays attached because the framework only forwards keyboard and pointer when it is there.
+`customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
+second window, main window, and acceleration. See [NOTES.md](NOTES.md).
 
 `retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
 gives it one pixel per point and stretches the picture: softer, but lighter to render. The
@@ -125,16 +174,18 @@ instance directory.
 | --- | --- |
 | `Sources/MultipassDesktopPoC/Instance.swift` | Instance directory and `config.json` |
 | `Sources/MultipassDesktopPoC/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
-| `Sources/MultipassDesktopPoC/ImagePreparer.swift` | Image download, raw conversion, seed ISO |
+| `Sources/MultipassDesktopPoC/Manager.swift` | Manager window (SwiftUI), instance list, starting and stopping VM processes |
+| `Sources/MultipassDesktopPoC/ImagePreparer.swift` | Image download, seed ISO |
+| `Sources/MultipassDesktopPoC/QCOW2.swift` | qcow2 to raw conversion |
 | `Sources/MultipassDesktopPoC/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
 | `Sources/MultipassDesktopPoC/CustomGPU.swift` | Prototype virtio-gpu device (2D and virgl) on the macOS 27 custom Virtio device API |
 | `Sources/CVirgl/` | C layer around virglrenderer and Apple's OpenGL, used by the prototype device |
 | `Sources/MultipassDesktopPoC/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
-| `Sources/MultipassDesktopPoC/main.swift` | App delegate and menu |
+| `Sources/MultipassDesktopPoC/main.swift` | Manager or VM mode, app delegates and menus |
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
 | `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
 | `guest/51-multipass-desktop-audio.lua` | WirePlumber rule that exposes the microphone |
-| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh` |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
-| `Resources/` | `Info.plist` and the `com.apple.security.virtualization` entitlement |
+| `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |

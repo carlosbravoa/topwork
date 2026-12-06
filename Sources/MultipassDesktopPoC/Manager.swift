@@ -1,0 +1,571 @@
+import AppKit
+import SwiftUI
+
+/// The manager: a window that lists the virtual machines and lets the user create, configure,
+/// start and stop them. Each running VM is a separate process (see `VMLauncher`), so the
+/// manager can be closed without stopping anything.
+
+// MARK: Model
+
+struct VMItem: Identifiable, Equatable {
+    var instance: Instance
+    var pid: pid_t?
+    var id: String { instance.name }
+    var isRunning: Bool { pid != nil }
+
+    static func == (a: VMItem, b: VMItem) -> Bool {
+        a.instance.name == b.instance.name && a.pid == b.pid
+            && a.instance.settings.summary == b.instance.settings.summary
+            && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
+    }
+}
+
+extension InstanceSettings {
+    var memoryGiB: Int {
+        get { max(1, memoryMiB / 1024) }
+        set { memoryMiB = newValue * 1024 }
+    }
+
+    var summary: String {
+        "\(cpus) CPUs · \(memoryGiB) GB memory · \(diskGiB) GB disk"
+            + (gpuAcceleration ? " · GPU" : "")
+    }
+
+    static let releases: [(codename: String, title: String)] = [
+        ("noble", "Ubuntu 24.04 LTS"),
+        ("resolute", "Ubuntu 26.04 LTS (untested)"),
+    ]
+
+    var releaseTitle: String {
+        Self.releases.first { $0.codename == release }?.title ?? "Ubuntu (\(release))"
+    }
+}
+
+enum Host {
+    static var cpuCount: Int { ProcessInfo.processInfo.processorCount }
+    static var memoryGiB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
+    static var supportsGPUAcceleration: Bool {
+        if #available(macOS 27.0, *) { return true }
+        return false
+    }
+}
+
+@MainActor
+final class ManagerModel: ObservableObject {
+    @Published var items: [VMItem] = []
+    @Published var selection: String?
+    @Published var errorMessage: String?
+    @Published var showingNewSheet = false {
+        didSet { if showingNewSheet && !oldValue { resetDraft() } }
+    }
+    @Published var confirmingDelete = false
+    // The new virtual machine being filled in. Kept here rather than in view state: the
+    // SwiftUI state macros need the full Xcode toolchain, and this builds without it.
+    @Published var draftName = ""
+    @Published var draft = InstanceSettings()
+    @Published var draftStartNow = true
+    private var timer: Timer?
+
+    init(polling: Bool = true) {
+        reload()
+        selection = items.first?.id
+        guard polling else { return }
+        // Running state changes outside this process, so it is polled.
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshRunningState() }
+        }
+    }
+
+    var selected: VMItem? { items.first { $0.id == selection } }
+
+    func resetDraft() {
+        var settings = InstanceSettings()
+        settings.cpus = min(4, Host.cpuCount)
+        settings.memoryMiB = min(8, max(2, Host.memoryGiB / 2)) * 1024
+        settings.gpuAcceleration = Host.supportsGPUAcceleration
+        draft = settings
+        draftName = ""
+        draftStartNow = true
+    }
+
+    func reload() {
+        items = InstanceStore.names().compactMap { name in
+            guard let instance = try? Instance.load(name: name) else { return nil }
+            return VMItem(instance: instance, pid: InstanceStore.runningPID(name))
+        }
+        if selection == nil || !items.contains(where: { $0.id == selection }) {
+            selection = items.first?.id
+        }
+    }
+
+    private func refreshRunningState() {
+        let names = InstanceStore.names()
+        if names != items.map(\.id) {
+            reload()
+            return
+        }
+        for index in items.indices {
+            let pid = InstanceStore.runningPID(items[index].id)
+            if items[index].pid != pid { items[index].pid = pid }
+        }
+    }
+
+    func update(_ name: String, _ change: (inout InstanceSettings) -> Void) {
+        guard let index = items.firstIndex(where: { $0.id == name }) else { return }
+        change(&items[index].instance.settings)
+        attempt {
+            try items[index].instance.save()
+            if !items[index].isRunning { try InstanceStore.growDiskIfNeeded(items[index].instance) }
+        }
+    }
+
+    func create(name: String, settings: InstanceSettings, start: Bool) -> Bool {
+        do {
+            let instance = try InstanceStore.create(name: name, settings: settings)
+            reload()
+            selection = instance.name
+            if start { self.start(instance.name) }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func start(_ name: String) {
+        attempt {
+            if let item = items.first(where: { $0.id == name }) {
+                try InstanceStore.growDiskIfNeeded(item.instance)
+            }
+            try VMLauncher.start(name)
+        }
+    }
+
+    func show(_ name: String) {
+        guard let pid = InstanceStore.runningPID(name) else { return }
+        NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+
+    /// Asks the VM's process to shut the guest down. It stops by force after 30 seconds.
+    func shutDown(_ name: String) {
+        guard let pid = InstanceStore.runningPID(name) else { return }
+        kill(pid, SIGTERM)
+    }
+
+    func delete(_ name: String) {
+        attempt { try InstanceStore.trash(name) }
+        reload()
+    }
+
+    func copyPassword(_ name: String) {
+        guard let item = items.first(where: { $0.id == name }),
+            let password = try? String(contentsOf: item.instance.passwordURL, encoding: .utf8)
+        else {
+            errorMessage = "The password is created the first time the virtual machine starts."
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(
+            password.trimmingCharacters(in: .whitespacesAndNewlines), forType: .string)
+    }
+
+    private func attempt(_ work: () throws -> Void) {
+        do { try work() } catch { errorMessage = error.localizedDescription }
+    }
+}
+
+/// Starts a VM in its own process: the VM helper app inside this app's bundle.
+enum VMLauncher {
+    static let helperName = "MultipassDesktopVM.app"
+
+    static var helperURL: URL? {
+        let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/\(helperName)")
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func start(_ name: String) throws {
+        guard InstanceStore.runningPID(name) == nil else { return }
+        if let helperURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.arguments = [name]
+            configuration.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: helperURL, configuration: configuration) {
+                _, error in
+                if let error { log("Could not start \(name): \(error.localizedDescription)") }
+            }
+        } else {
+            // Not running from the assembled bundle (for example straight from `swift build`).
+            let process = Process()
+            process.executableURL = Bundle.main.executableURL
+            process.arguments = [name]
+            try process.run()
+        }
+    }
+}
+
+// MARK: Views
+
+struct ManagerView: View {
+    @ObservedObject var model: ManagerModel
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $model.selection) {
+                ForEach(model.items) { item in
+                    VMRow(item: item).tag(item.id)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 250)
+            .safeAreaInset(edge: .bottom) {
+                HStack {
+                    Button {
+                        model.showingNewSheet = true
+                    } label: {
+                        Label("New Virtual Machine", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                }
+                .padding(10)
+            }
+        } detail: {
+            if let item = model.selected {
+                VMDetail(model: model, item: item)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "desktopcomputer").font(.system(size: 44))
+                        .foregroundStyle(.secondary)
+                    Text("No virtual machines yet").font(.title3)
+                    Button("New Virtual Machine…") { model.showingNewSheet = true }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .sheet(isPresented: $model.showingNewSheet) { NewVMSheet(model: model) }
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(
+                get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
+        ) {
+            Button("OK") { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+}
+
+private struct VMRow: View {
+    let item: VMItem
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(item.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                .frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.instance.name).font(.body.weight(.medium))
+                Text(item.isRunning ? "Running" : "Stopped")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+}
+
+private struct VMDetail: View {
+    @ObservedObject var model: ManagerModel
+    let item: VMItem
+
+    private var settings: InstanceSettings { item.instance.settings }
+    private var name: String { item.instance.name }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name).font(.title2.weight(.semibold))
+                        Text("\(settings.releaseTitle) · \(item.isRunning ? "Running" : "Stopped")")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if item.isRunning {
+                        Button("Show Window") { model.show(name) }
+                        Button("Shut Down") { model.shutDown(name) }
+                    } else {
+                        Button("Start") { model.start(name) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+
+            Section("Resources") {
+                Stepper(
+                    value: binding(\.cpus), in: 1...Host.cpuCount
+                ) { LabeledContent("Processors", value: "\(settings.cpus)") }
+                Stepper(
+                    value: binding(\.memoryGiB), in: 2...max(2, Host.memoryGiB)
+                ) { LabeledContent("Memory", value: "\(settings.memoryGiB) GB") }
+                Stepper(
+                    value: binding(\.diskGiB),
+                    in: max(settings.diskGiB, InstanceStore.diskSizeGiB(item.instance) ?? 10)...2000,
+                    step: 10
+                ) { LabeledContent("Disk", value: "\(settings.diskGiB) GB") }
+                .disabled(item.isRunning || settings.diskPath != nil)
+                Text(
+                    item.isRunning
+                        ? "Changes apply the next time the virtual machine starts. The disk can only grow, and only while it is stopped."
+                        : "The disk can only grow. Ubuntu extends its file system on the next start."
+                )
+                .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Shared Folders") {
+                if settings.sharedFolders.isEmpty {
+                    LabeledContent("Default folder") {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(
+                                item.instance.sharedFolderURLs)
+                        }
+                    }
+                }
+                ForEach(settings.sharedFolders, id: \.self) { folder in
+                    HStack {
+                        Image(systemName: "folder")
+                        Text(folder).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            model.update(name) { $0.sharedFolders.removeAll { $0 == folder } }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Stop sharing this folder")
+                    }
+                }
+                Button("Add Folder…") { addFolders() }
+                Text(sharedFoldersNote).font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Display") {
+                LabeledContent(
+                    "Graphics",
+                    value: settings.gpuAcceleration
+                        ? "GPU accelerated (OpenGL)" : "Standard (software rendering)")
+                LabeledContent("Resolution", value: settings.retina ? "Retina (2x)" : "Standard (1x)")
+                Text("Chosen when the virtual machine was created.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Access") {
+                LabeledContent("User name", value: "ubuntu")
+                LabeledContent("Password") {
+                    Button("Copy to Clipboard") { model.copyPassword(name) }
+                }
+                LabeledContent("Files") {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([item.instance.directory])
+                    }
+                }
+            }
+
+            Section {
+                Button("Delete Virtual Machine…", role: .destructive) { model.confirmingDelete = true }
+                    .disabled(item.isRunning)
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(
+            "Delete “\(name)”?", isPresented: $model.confirmingDelete, titleVisibility: .visible
+        ) {
+            Button("Move to Trash", role: .destructive) { model.delete(name) }
+        } message: {
+            Text("The virtual machine and its disk are moved to the Trash.")
+        }
+    }
+
+    private var sharedFoldersNote: String {
+        switch settings.sharedFolders.count {
+        case 0, 1:
+            return "The folder appears in Ubuntu at /mnt/host, also reachable as “Host” in the home folder. Changes apply the next time the virtual machine starts."
+        default:
+            return "Each folder appears in Ubuntu under /mnt/host, also reachable as “Host” in the home folder. Changes apply the next time the virtual machine starts."
+        }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<InstanceSettings, T>) -> Binding<T> {
+        Binding(
+            get: { item.instance.settings[keyPath: keyPath] },
+            set: { value in model.update(name) { $0[keyPath: keyPath] = value } })
+    }
+
+    private func addFolders() {
+        for path in FolderPicker.pick() where !settings.sharedFolders.contains(path) {
+            model.update(name) { $0.sharedFolders.append(path) }
+        }
+    }
+}
+
+enum FolderPicker {
+    static func pick() -> [String] {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Share"
+        panel.message = "Choose folders to share with the virtual machine"
+        return panel.runModal() == .OK ? panel.urls.map(\.path) : []
+    }
+}
+
+struct NewVMSheet: View {
+    @ObservedObject var model: ManagerModel
+    private var name: String { model.draftName }
+    private var settings: InstanceSettings { model.draft }
+    private func dismiss() { model.showingNewSheet = false }
+
+    private var nameProblem: String? {
+        if name.isEmpty { return nil }
+        if !InstanceStore.isValidName(name) { return "Use lowercase letters, digits and dashes." }
+        if InstanceStore.exists(name) { return "This name is already in use." }
+        return nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section("New Virtual Machine") {
+                    TextField("Name", text: $model.draftName, prompt: Text("for example: dev"))
+                    if let nameProblem {
+                        Text(nameProblem).font(.caption).foregroundStyle(.red)
+                    }
+                    Picker("System", selection: $model.draft.release) {
+                        ForEach(InstanceSettings.releases, id: \.codename) {
+                            Text($0.title).tag($0.codename)
+                        }
+                    }
+                }
+                Section("Resources") {
+                    Stepper(value: $model.draft.cpus, in: 1...Host.cpuCount) {
+                        LabeledContent("Processors", value: "\(settings.cpus)")
+                    }
+                    Stepper(value: $model.draft.memoryGiB, in: 2...max(2, Host.memoryGiB)) {
+                        LabeledContent("Memory", value: "\(settings.memoryGiB) GB")
+                    }
+                    Stepper(value: $model.draft.diskGiB, in: 10...2000, step: 10) {
+                        LabeledContent("Disk", value: "\(settings.diskGiB) GB")
+                    }
+                }
+                Section("Display") {
+                    Toggle("GPU acceleration (OpenGL)", isOn: $model.draft.gpuAcceleration)
+                        .disabled(!Host.supportsGPUAcceleration)
+                    Toggle("Retina resolution", isOn: $model.draft.retina)
+                    Text(
+                        Host.supportsGPUAcceleration
+                            ? "These two cannot be changed later."
+                            : "GPU acceleration needs macOS 27. These two cannot be changed later."
+                    )
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("Shared Folders") {
+                    ForEach(settings.sharedFolders, id: \.self) { folder in
+                        HStack {
+                            Image(systemName: "folder")
+                            Text(folder).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button {
+                                model.draft.sharedFolders.removeAll { $0 == folder }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Button("Add Folder…") {
+                        for path in FolderPicker.pick() where !settings.sharedFolders.contains(path) {
+                            model.draft.sharedFolders.append(path)
+                        }
+                    }
+                    Text("With no folder chosen, the virtual machine gets an empty folder of its own. Folders can be changed later.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section {
+                    Toggle("Start it now", isOn: $model.draftStartNow)
+                    Text("The first start downloads Ubuntu (about 600 MB) and installs the desktop. That takes several minutes.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Create") {
+                    if model.create(name: name, settings: settings, start: model.draftStartNow) { dismiss() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.isEmpty || nameProblem != nil)
+            }
+            .padding(16)
+        }
+        .frame(width: 480, height: 640)
+    }
+}
+
+// MARK: Window
+
+@MainActor
+final class ManagerWindowController {
+    let model = ManagerModel()
+    let window: NSWindow
+
+    init() {
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 640),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false)
+        window.title = "Virtual Machines"
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 700, height: 480)
+        window.contentViewController = NSHostingController(rootView: ManagerView(model: model))
+        window.setContentSize(NSSize(width: 860, height: 640))
+        window.center()
+        window.setFrameAutosaveName("ManagerWindow")
+    }
+
+    func show() {
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Renders a view to a PNG without showing it. A developer aid for checking the manager's
+    /// layout when the screen cannot be seen.
+    static func snapshot(_ what: String, to url: URL) -> Bool {
+        let model = ManagerModel(polling: false)
+        let size: NSSize
+        let view: NSView
+        switch what {
+        case "new":
+            size = NSSize(width: 480, height: 640)
+            model.resetDraft()
+            view = NSHostingView(rootView: NewVMSheet(model: model))
+        default:
+            if what != "manager" { model.selection = what }
+            size = NSSize(width: 860, height: 700)
+            view = NSHostingView(rootView: ManagerView(model: model))
+        }
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.contentView = view
+        view.frame = NSRect(origin: .zero, size: size)
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            return false
+        }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: url)) != nil
+    }
+}

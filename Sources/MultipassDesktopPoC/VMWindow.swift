@@ -21,6 +21,10 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     /// True while the VM is paused because the Mac is asleep, not because the user paused it.
     private var pausedForSleep = false
     private var resizeDebounce: Timer?
+    /// The app's own GPU device and the view that shows it, when that is the display.
+    private var customGPU: AnyObject?
+    private var customFrameView: NSView?
+    private var customResizeDebounce: Timer?
     let guestChannel = GuestChannel()
     private var stoppedReported = false
 
@@ -122,12 +126,51 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
             frameView.topAnchor.constraint(equalTo: content.topAnchor),
             frameView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
+        customGPU = gpu
+        customFrameView = frameView
+        frameView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(customViewFrameChanged(_:)),
+            name: NSView.frameDidChangeNotification, object: frameView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(customViewFrameChanged(_:)),
+            name: NSWindow.didChangeBackingPropertiesNotification, object: window)
+        // Hidden until the guest's desktop draws on this device. Before that, and during the
+        // whole first boot, the framework's display underneath has the console.
+        frameView.isHidden = true
+        gpu.onGuestActive = { [weak frameView] in frameView?.isHidden = false }
         gpu.onFrame = { [weak frameView] image in
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             frameView?.layer?.contents = image
             CATransaction.commit()
         }
+    }
+
+    @objc private func customViewFrameChanged(_ notification: Notification) {
+        // A live resize sends a stream of changes. Tell the guest once it settles.
+        customResizeDebounce?.invalidate()
+        customResizeDebounce = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) {
+            [weak self] _ in self?.matchCustomDisplayToView()
+        }
+    }
+
+    /// The size of the app's own display: the view in pixels with `retina`, in points without.
+    @available(macOS 27.0, *)
+    func customDisplaySize() -> (width: Int, height: Int)? {
+        guard let view = customFrameView else { return nil }
+        let size = retina ? view.convertToBacking(view.bounds).size : view.bounds.size
+        // Even numbers, and never smaller than a usable desktop.
+        let width = max(640, Int(size.width) & ~1)
+        let height = max(400, Int(size.height) & ~1)
+        return (width, height)
+    }
+
+    private func matchCustomDisplayToView() {
+        guard #available(macOS 27.0, *), let gpu = customGPU as? CustomGPU,
+            let size = customDisplaySize()
+        else { return }
+        gpu.setDisplaySize(width: size.width, height: size.height)
     }
 
     var isRunning: Bool {
@@ -149,6 +192,7 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     ///   view, instead of following the window's backing pixels.
     func start(with configuration: VZVirtualMachineConfiguration, retina: Bool = true) {
         self.retina = retina
+        matchCustomDisplayToView()
         vmView.automaticallyReconfiguresDisplay = retina
         if !retina {
             vmView.postsFrameChangedNotifications = true

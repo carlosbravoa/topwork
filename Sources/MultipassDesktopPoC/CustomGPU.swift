@@ -22,10 +22,17 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     static let virtioDeviceID: UInt16 = 16
     static let headerSize = 24
 
-    let width: Int
-    let height: Int
+    /// The size the guest is told the display has. Changed with `setDisplaySize`.
+    private(set) var width: Int
+    private(set) var height: Int
     /// Called on the main queue with each new frame.
     var onFrame: ((CGImage) -> Void)?
+    /// Called on the main queue, once, when the guest's desktop starts drawing on this device.
+    /// Until then the picture worth showing is on the framework's display: the firmware, and
+    /// on the first boot the text console of the install.
+    var onGuestActive: (() -> Void)?
+    private var driverIsLinux = false
+    private var guestActiveReported = false
 
     private let queue = DispatchQueue(label: "custom-gpu")
     private var provider: VZCustomVirtioDeviceDelegateProvider?
@@ -81,6 +88,31 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         return CGImageDestinationFinalize(destination)
     }
 
+    /// Tells the guest that the display has a new size. The guest driver then asks for the
+    /// display information again and the desktop follows, as with a monitor hotplug.
+    func setDisplaySize(width newWidth: Int, height newHeight: Int) {
+        queue.async { [self] in
+            guard newWidth != width || newHeight != height else { return }
+            width = newWidth
+            height = newHeight
+            // Before the VM exists the new size is simply what the guest will be told first.
+            guard let device else { return }
+            // events_read bit 0 is VIRTIO_GPU_EVENT_DISPLAY. The guest acknowledges by writing
+            // events_clear, which this API does not show us, so the bit stays set. That only
+            // means every later change makes the guest ask again, which is what we want.
+            var data = Data(count: 16)
+            data.storeLE(UInt32(1), at: 0)
+            data.storeLE(UInt32(1), at: 8)
+            if accelerated { data.storeLE(UInt32(2), at: 12) }
+            device.update(
+                VZVirtioDeviceSpecificConfiguration(configurationData: data)
+            ) { error in
+                if let error { log("Custom GPU: display change failed: \(error.localizedDescription)") }
+            }
+            log("Custom GPU: display is now \(newWidth)x\(newHeight)")
+        }
+    }
+
     func makeConfiguration() -> VZCustomVirtioDeviceConfiguration {
         let config = VZCustomVirtioDeviceConfiguration()
         config.deviceID = Self.virtioDeviceID
@@ -117,6 +149,8 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
 
     func customVirtioDeviceDidAcceptDriverOk(_ device: VZCustomVirtioDevice) {
         let features = device.negotiatedFeatures
+        // The firmware's driver does not take the virgl feature; the Linux one does.
+        driverIsLinux = !accelerated || (features?.subset0 ?? 0) & 1 != 0
         log(
             "Custom GPU: guest driver is ready (features \(String(features?.subset0 ?? 0, radix: 16)) "
                 + "\(String(features?.subset1 ?? 0, radix: 16)))")
@@ -586,8 +620,14 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         if let pointer = cursor.image {
             image = compose(image, pointer: pointer) ?? image
         }
+        let active = driverIsLinux
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            if active, !self.guestActiveReported {
+                self.guestActiveReported = true
+                log("Custom GPU: the guest desktop is drawing on this device; showing it")
+                self.onGuestActive?()
+            }
             self.lastFrame = image
             self.onFrame?(image)
             self.frameLock.lock()

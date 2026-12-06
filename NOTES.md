@@ -463,6 +463,45 @@ kernel parameter `video=Virtual-1:d` is set, and `mesa-utils` and `glmark2` are 
 Debugging aid: `kill -USR1 <pid of the app>` writes the current frame to `frame.png` in the
 instance directory. It works when the screen is locked and the window cannot be captured.
 
+## Manager, installer and shared folders
+
+Done after the GPU prototype, with the screen locked and nobody at the Mac, so the checks
+below are from logs, SSH and pictures rendered off screen, not from looking at windows.
+
+**Process model.** The app is the manager. Each VM is a process of a second app nested in
+the bundle (`Contents/Helpers/MultipassDesktopVM.app`, same binary, its own bundle
+identifier), so a VM has its own Dock icon and outlives the manager. The manager finds
+running VMs through `vm.pid` and stops them with SIGTERM, which the VM process turns into a
+guest shutdown. Starting a VM that already runs brings its process forward and exits.
+
+**No outside tools.** `QCOW2.swift` converts the cloud image; its output for the 24.04 image
+is byte-identical (sha256) to `qemu-img convert -O raw`. libepoxy is copied into
+`Contents/Frameworks` and the binaries find it by rpath; virglrenderer is linked statically.
+`otool -L` on the app inside the disk image shows only system libraries and that one.
+Not tested on a second Mac, and not on one without Homebrew.
+
+**Signing.** Ad hoc. A Developer ID and notarization are needed before a downloaded copy
+opens without the Gatekeeper step in the README.
+
+**SwiftUI without Xcode.** The `@State` macro needs a compiler plugin that the Command Line
+Tools do not ship, so all view state is in `ManagerModel` (`@Published`).
+
+**`gpuAcceleration`.** One setting for the accelerated device in the main window. For such
+instances cloud-init adds `video=Virtual-1:d` to the kernel command line. The frame view
+stays hidden until the Linux virgl driver draws, because the firmware and text console are
+on the framework's display. The guest display follows the window: after a resize the device
+raises the display-changed event and Mutter picked the new mode (2560x1600 to 2000x1400,
+scale kept at 2).
+
+**End-to-end test (`test1`).** Created through the manager's code path with a shared folder:
+install took about 13 minutes, the guest rebooted with the kernel parameter, files written
+in the shared folder were visible on both sides, `~/Host` pointed at it, Shut Down took 5 s,
+and a restart came back up on the accelerated device.
+
+Not verified: clicking through the manager by hand (it was only rendered to pictures),
+typing in an accelerated VM by hand, the clipboard in accelerated mode, and the
+progress display of the first start in a VM window.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

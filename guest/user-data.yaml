@@ -62,6 +62,15 @@ runcmd:
   # The desktop hands the network to NetworkManager. systemd-networkd then manages no link and
   # its wait-online unit holds every boot for two minutes until it times out.
   - systemctl disable systemd-networkd-wait-online.service
+  # A shortcut to the folders shared by the host, in the user's home.
+  - ln -sfn /mnt/host /home/ubuntu/Host && chown -h ubuntu:ubuntu /home/ubuntu/Host
+  # With GPU acceleration the display is the app's own GPU device, the second card. The
+  # first card is still there because the host needs it for input, and must stay unused.
+  - |
+    if [ "@@GPU_ACCELERATION@@" = "1" ]; then
+      echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT video=Virtual-1:d"' > /etc/default/grub.d/99-multipass-desktop-gpu.cfg
+      update-grub
+    fi
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
   - systemctl daemon-reload

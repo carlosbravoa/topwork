@@ -1,30 +1,66 @@
 APP_NAME := MultipassDesktopPoC
 APP      := build/$(APP_NAME).app
 BIN      := $(APP)/Contents/MacOS/$(APP_NAME)
+# Each running virtual machine is a process of this helper app, nested in the main app.
+HELPER   := $(APP)/Contents/Helpers/MultipassDesktopVM.app
 CONFIG   ?= release
 INSTANCE ?= default
+EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
+SIGN     := codesign --force --sign - --timestamp=none
 
-.PHONY: build run ip ssh clean
+.PHONY: build open run dist ip ssh clean
 
 VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
 
-# Patched virglrenderer for the prototype GPU device. Built once.
+# Patched virglrenderer for GPU acceleration. Built once.
 $(VIRGL): scripts/build-virglrenderer.sh $(wildcard patches/virglrenderer-*.patch)
 	rm -rf vendor/build/virglrenderer-*
 	scripts/build-virglrenderer.sh
 
+# The result is self-contained: it runs on a Mac with no developer tools and no Homebrew.
 build: $(VIRGL)
 	swift build -c $(CONFIG)
 	rm -rf $(APP)
-	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources $(APP)/Contents/Frameworks
+	mkdir -p $(HELPER)/Contents/MacOS
 	cp .build/$(CONFIG)/$(APP_NAME) $(BIN)
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
+	cp Resources/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	cp -R guest $(APP)/Contents/Resources/guest
-	codesign --force --sign - --entitlements Resources/entitlements.plist $(APP)
+	# libepoxy is the one library that does not come with macOS. It travels in the bundle.
+	cp $(EPOXY) $(APP)/Contents/Frameworks/libepoxy.0.dylib
+	chmod u+w $(APP)/Contents/Frameworks/libepoxy.0.dylib
+	install_name_tool -id @rpath/libepoxy.0.dylib $(APP)/Contents/Frameworks/libepoxy.0.dylib
+	install_name_tool -change $(EPOXY) @rpath/libepoxy.0.dylib \
+		-add_rpath @executable_path/../Frameworks \
+		-add_rpath @executable_path/../../../../Frameworks $(BIN)
+	# The helper is the same program under its own bundle identity.
+	cp $(BIN) $(HELPER)/Contents/MacOS/$(APP_NAME)
+	cp Resources/VM-Info.plist $(HELPER)/Contents/Info.plist
+	mkdir -p $(HELPER)/Contents/Resources
+	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
+	$(SIGN) $(APP)/Contents/Frameworks/libepoxy.0.dylib
+	$(SIGN) --entitlements Resources/entitlements.plist $(HELPER)
+	$(SIGN) --entitlements Resources/entitlements.plist $(APP)
 
-# Runs the binary inside the bundle directly, so logs go to this terminal.
+# Opens the manager window.
+open: build
+	open $(APP)
+
+# Runs one instance directly, so its logs go to this terminal.
 run: build
 	$(BIN) $(INSTANCE)
+
+# A disk image to hand to someone else: open it and drag the app to Applications.
+dist: build
+	rm -rf build/dist build/$(APP_NAME).dmg
+	mkdir -p build/dist
+	cp -R $(APP) build/dist/
+	ln -s /Applications build/dist/Applications
+	hdiutil create -quiet -volname "Multipass Desktop PoC" -srcfolder build/dist \
+		-ov -format UDZO build/$(APP_NAME).dmg
+	rm -rf build/dist
+	@echo "Created build/$(APP_NAME).dmg"
 
 ip:
 	@scripts/guest-ip.sh $(INSTANCE)

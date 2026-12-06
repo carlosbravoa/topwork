@@ -1,11 +1,13 @@
 import AppKit
 import Virtualization
 
+/// The app delegate of a process that runs one virtual machine.
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let instanceName: String
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
+    private var ownsPIDFile = false
     /// Keeps App Nap away: a VM has to keep its timing when the window is hidden or the
     /// screen is locked.
     private let activity = ProcessInfo.processInfo.beginActivity(
@@ -20,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
-        vmWindow = VMWindow(title: "Multipass Desktop PoC — \(instanceName)")
+        vmWindow = VMWindow(title: "\(instanceName) — Ubuntu")
         vmWindow.onStopped = { [weak self] in
             self?.readyToQuit = true
             NSApp.terminate(nil)
@@ -35,20 +37,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         Task { @MainActor in
             do {
+                if let pid = InstanceStore.runningPID(instanceName), pid != getpid() {
+                    // Already running: bring that window forward instead of a second copy.
+                    log("“\(instanceName)” is already running (process \(pid)); showing it")
+                    NSRunningApplication(processIdentifier: pid)?.activate()
+                    exit(0)
+                }
                 let instance = try Instance.load(name: instanceName)
                 log("Instance directory: \(instance.directory.path)")
+                // The manager finds running virtual machines through this file.
+                try? "\(getpid())\n".write(
+                    to: InstanceStore.pidURL(instanceName), atomically: true, encoding: .utf8)
+                ownsPIDFile = true
                 let window = vmWindow!
                 try await ImagePreparer(instance: instance) { text in
                     log(text)
                     DispatchQueue.main.async { window.setStatus(text) }
                 }.prepare()
                 var customDevices: [NSObject] = []
-                if instance.settings.customGPU {
+                if instance.settings.usesCustomGPU {
                     if #available(macOS 27.0, *) {
                         let gpu = CustomGPU(
                             width: VMConfig.initialDisplaySize.width,
                             height: VMConfig.initialDisplaySize.height,
-                            accelerated: instance.settings.customGPU3D)
+                            accelerated: instance.settings.customGPUIsAccelerated)
                         customDevices.append(gpu.makeConfiguration())
                         // `kill -USR1 <pid>` saves the current frame in the instance directory.
                         let frameURL = instance.directory.appendingPathComponent("frame.png")
@@ -61,7 +73,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         }
                         dump.resume()
                         signalSources.append(dump)
-                        if instance.settings.customGPUOnly {
+                        // `kill -USR2 <pid>` steps the window through a few sizes. A test
+                        // aid for display resizing when nobody can drag the window.
+                        signal(SIGUSR2, SIG_IGN)
+                        let resize = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
+                        var step = 0
+                        resize.setEventHandler { [weak self] in
+                            let sizes = [NSSize(width: 1000, height: 700), NSSize(width: 1440, height: 900),
+                                NSSize(width: 1280, height: 800)]
+                            self?.vmWindow.window.setContentSize(sizes[step % sizes.count])
+                            step += 1
+                        }
+                        resize.resume()
+                        signalSources.append(resize)
+                        if instance.settings.customGPUIsMainDisplay {
                             vmWindow.showFrames(from: gpu)
                             customGPUObjects = [gpu]
                         } else {
@@ -71,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             customGPUObjects = [gpu, gpuWindow]
                         }
                     } else {
-                        log("customGPU needs macOS 27; ignored")
+                        log("GPU acceleration needs macOS 27; using the standard display")
                     }
                 }
                 vmWindow.start(
@@ -91,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if ownsPIDFile { try? FileManager.default.removeItem(at: InstanceStore.pidURL(instanceName)) }
+    }
 
     /// Ctrl-C in the terminal that ran `make run` shuts the guest down instead of killing it.
     private func handleTerminationSignals() {
@@ -121,6 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         machine.addItem(withTitle: "Force Stop", action: #selector(forceStop(_:)), keyEquivalent: "")
         machine.addItem(.separator())
         machine.addItem(withTitle: "Ping Guest Agent", action: #selector(pingGuest(_:)), keyEquivalent: "")
+        machine.addItem(.separator())
+        machine.addItem(
+            withTitle: "All Virtual Machines…", action: #selector(openManager(_:)), keyEquivalent: "")
         main.addItem(submenu: machine, title: "Virtual Machine")
 
         let view = NSMenu(title: "View")
@@ -151,6 +183,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func shutDown(_ sender: Any?) { vmWindow.requestShutdown() }
     @objc private func forceStop(_ sender: Any?) { vmWindow.forceStop() }
     @objc private func pingGuest(_ sender: Any?) { vmWindow.guestChannel.ping() }
+
+    /// Opens the manager, which is the app this helper lives in (or this app itself when it
+    /// was started with an instance name).
+    @objc private func openManager(_ sender: Any?) {
+        var url = Bundle.main.bundleURL
+        if url.deletingLastPathComponent().lastPathComponent == "Helpers" {
+            url = url.deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent()
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = url == Bundle.main.bundleURL
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }
+    }
 }
 
 extension NSMenu {
@@ -161,9 +206,119 @@ extension NSMenu {
     }
 }
 
+// Developer check: `--convert-qcow2 <image> <raw>` runs the image converter and exits.
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--convert-qcow2" {
+    do {
+        try QCOW2.convert(
+            URL(fileURLWithPath: CommandLine.arguments[2]),
+            toRaw: URL(fileURLWithPath: CommandLine.arguments[3]))
+        exit(0)
+    } catch {
+        log("Error: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
+/// The app delegate of the manager: the window that lists the virtual machines.
+@MainActor
+final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
+    private var controller: ManagerWindowController!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = makeMenu()
+        controller = ManagerWindowController()
+        controller.show()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        controller.show()
+        return true
+    }
+
+    private func makeMenu() -> NSMenu {
+        let main = NSMenu()
+        let app = NSMenu()
+        app.addItem(withTitle: "Hide", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(submenu: app, title: "Multipass Desktop PoC")
+
+        let file = NSMenu(title: "File")
+        file.addItem(
+            withTitle: "New Virtual Machine…", action: #selector(newVM(_:)), keyEquivalent: "n")
+        file.addItem(
+            withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        main.addItem(submenu: file, title: "File")
+
+        // Text fields in the manager need the standard editing commands.
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(
+            withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(submenu: edit, title: "Edit")
+
+        let window = NSMenu(title: "Window")
+        window.addItem(
+            withTitle: "Virtual Machines", action: #selector(showManager(_:)), keyEquivalent: "0")
+        main.addItem(submenu: window, title: "Window")
+        return main
+    }
+
+    @objc private func newVM(_ sender: Any?) {
+        controller.show()
+        controller.model.showingNewSheet = true
+    }
+
+    @objc private func showManager(_ sender: Any?) { controller.show() }
+}
+
+// Developer check: `--snapshot <manager|new|instance name> <png>` renders the manager's views.
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
+    let ok = MainActor.assumeIsolated {
+        ManagerWindowController.snapshot(
+            CommandLine.arguments[2], to: URL(fileURLWithPath: CommandLine.arguments[3]))
+    }
+    exit(ok ? 0 : 1)
+}
+
+// Developer check: `--create <name> [shared folder]` does what the manager's New sheet does
+// with its default values, starts the virtual machine through the helper app, and exits.
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
+    let ok = MainActor.assumeIsolated { () -> Bool in
+        let model = ManagerModel(polling: false)
+        model.resetDraft()
+        model.draft.sharedFolders = Array(CommandLine.arguments.dropFirst(3))
+        let created = model.create(name: CommandLine.arguments[2], settings: model.draft, start: true)
+        if let message = model.errorMessage { log("Error: \(message)") }
+        return created
+    }
+    // Give the launch request time to leave this process.
+    RunLoop.main.run(until: Date().addingTimeInterval(3))
+    exit(ok ? 0 : 1)
+}
+
+// With an instance name this process runs that virtual machine; without, it is the manager.
 let arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-let delegate = AppDelegate(instanceName: arguments.first ?? "default")
 let application = NSApplication.shared
+let delegate: NSApplicationDelegate
+if let name = arguments.first {
+    // Started from the Finder or the manager, there is no terminal: keep a log per instance.
+    if isatty(STDERR_FILENO) == 0 {
+        let logURL = Instance.supportDirectory.appendingPathComponent("\(name)/vm.log")
+        try? FileManager.default.createDirectory(
+            at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        freopen(logURL.path, "a", stderr)
+        setvbuf(stderr, nil, _IOLBF, 0)
+    }
+    delegate = AppDelegate(instanceName: name)
+} else {
+    delegate = MainActor.assumeIsolated { ManagerAppDelegate() }
+}
 application.delegate = delegate
 application.setActivationPolicy(.regular)
 application.run()

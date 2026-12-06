@@ -26,9 +26,8 @@ struct ImagePreparer {
         }
 
         if !fm.fileExists(atPath: instance.diskURL.path) {
-            let qemuImg = try Tools.find("qemu-img", hint: "Install it with: brew install qemu")
             let image = try await cachedCloudImage()
-            try createDisk(from: image, qemuImg: qemuImg)
+            try createDisk(from: image)
         }
         if !fm.fileExists(atPath: instance.seedISOURL.path) {
             try createSeedISO(hdiutil: hdiutil)
@@ -85,11 +84,13 @@ struct ImagePreparer {
 
     // MARK: Disk
 
-    private func createDisk(from image: URL, qemuImg: String) throws {
+    private func createDisk(from image: URL) throws {
         status("Converting the image to raw…")
         let partial = instance.diskURL.appendingPathExtension("partial")
         try? fm.removeItem(at: partial)
-        try Tools.run(qemuImg, ["convert", "-O", "raw", image.path, partial.path])
+        try QCOW2.convert(image, toRaw: partial) { fraction in
+            status("Converting the image to raw… \(Int(fraction * 100))%")
+        }
 
         // Growing a raw image is a truncate. The file stays sparse on APFS, and cloud-init's
         // growpart extends the root partition on first boot (same approach as Multipass).
@@ -120,6 +121,8 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@SSH_KEYS@@", with: keys.map { "\"\($0)\"" }.joined(separator: ", "))
             .replacingOccurrences(of: "@@DISPLAY_SCALE@@", with: instance.settings.retina ? "2" : "1")
+            .replacingOccurrences(
+                of: "@@GPU_ACCELERATION@@", with: instance.settings.gpuAcceleration ? "1" : "0")
             .replacingOccurrences(
                 of: "@@SCALE_HELPER_B64@@", with: try base64("multipass-desktop-scale.py"))
             .replacingOccurrences(
@@ -152,13 +155,17 @@ struct ImagePreparer {
     }
 
     private func guestResource(_ name: String) throws -> String {
-        guard
-            let url = Bundle.main.resourceURL?.appendingPathComponent("guest/\(name)"),
-            let text = try? String(contentsOf: url, encoding: .utf8)
-        else {
-            throw PoCError("guest/\(name) is missing from the app bundle. Run `make build`.")
+        // The VM helper app is nested in the main app, which holds the guest files.
+        let main = Bundle.main.bundleURL
+        let candidates = [
+            Bundle.main.resourceURL,
+            main.appendingPathComponent("../../Resources").standardizedFileURL,
+        ]
+        for directory in candidates.compactMap({ $0 }) {
+            let url = directory.appendingPathComponent("guest/\(name)")
+            if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
         }
-        return text
+        throw PoCError("guest/\(name) is missing from the app bundle. Run `make build`.")
     }
 
     private func base64(_ name: String) throws -> String {

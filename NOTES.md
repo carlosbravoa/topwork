@@ -1389,3 +1389,16 @@ seed, as before.
 | Does `VZVirtualMachineView` need the VM on the main queue? | No. In a one-off experiment (not in the repo) the VM was created with `VZVirtualMachine(configuration:queue:)` on a private queue and started from it; the view, attached on the main thread, showed the console of the copied Multipass instance. Input and resize were not tried that way. The PoC itself uses the main queue |
 | Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |
 | Does Ubuntu 26.04 behave the same? | Yes, after two changes to the guest setup. See "Ubuntu 26.04" |
+
+### Two programs with one name
+
+Ubuntu 26.04 has two terminals installed, GNOME Terminal and Ptyxis (the default one,
+`x-terminal-emulator` points to it), and both menu entries are named "Terminal". The
+runner kept its list by name, so one of them replaced the other and Ptyxis was missing.
+The list is now kept by the name of the desktop file. Of two entries with the same name,
+the one whose file is named like it keeps the name and the other gets the last part of
+its file's name added: "Terminal" (`org.gnome.Terminal`) and "Terminal (Ptyxis)"
+(`org.gnome.Ptyxis`). The runner also leaves out what the desktop's menu leaves out:
+entries with `Hidden`, with `OnlyShowIn`/`NotShowIn` that exclude `ubuntu:GNOME`, and
+with a `TryExec` that is not installed. Ptyxis, though `DBusActivatable`, opens from its
+`Exec` line in the program's own session.

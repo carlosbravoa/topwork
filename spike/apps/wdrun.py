@@ -64,8 +64,15 @@ APPLICATION_DIRS = (
 
 
 def installed_programs():
-    """Name and command of every program the desktop's menu would show."""
-    programs = {}
+    """Name and command of every program the desktop's menu would show.
+
+    Two programs may carry the same name: Ubuntu 26.04 has two terminals, both called
+    "Terminal". The one whose file is named like it keeps the name; the other gets the
+    name of its file added ("Terminal (Ptyxis)").
+    """
+    desktops = set(DESKTOP_ENVIRONMENT.get("XDG_CURRENT_DESKTOP", "").split(":"))
+    entries = {}
+    # The user's own file, read last, stands for the system's file of the same name.
     for directory in APPLICATION_DIRS:
         try:
             names = sorted(os.listdir(directory))
@@ -87,13 +94,34 @@ def installed_programs():
                             entry.setdefault(key.strip(), value.strip())
             except OSError:
                 continue
-            if entry.get("Type") != "Application" or entry.get("NoDisplay") == "true":
-                continue
-            if entry.get("Terminal") == "true" or not entry.get("Exec") or not entry.get("Name"):
-                continue
+            entries[name[: -len(".desktop")]] = entry
+
+    shown = {}
+    for identifier, entry in entries.items():
+        if entry.get("Type") != "Application" or "true" in (entry.get("NoDisplay"), entry.get("Hidden")):
+            continue
+        if entry.get("Terminal") == "true" or not entry.get("Exec") or not entry.get("Name"):
+            continue
+        only = set(filter(None, entry.get("OnlyShowIn", "").split(";")))
+        never = set(filter(None, entry.get("NotShowIn", "").split(";")))
+        if (only and not only & desktops) or never & desktops:
+            continue
+        if entry.get("TryExec") and not shutil.which(entry["TryExec"]):
+            continue
+        shown.setdefault(entry["Name"], []).append((identifier, entry))
+
+    programs = {}
+    for name, same in shown.items():
+        for identifier, entry in same:
+            title = name
+            last = identifier.split(".")[-1]
+            if len(same) > 1 and last.lower() != name.lower():
+                title = f"{name} ({last})"
+            if title in programs:
+                title = f"{name} ({identifier})"
             # Field codes such as %U stand for files the menu would pass; none here.
             command = " ".join(word for word in entry["Exec"].split() if "%" not in word)
-            programs[entry["Name"]] = (command, entry.get("Icon", ""), entry.get("MimeType", ""))
+            programs[title] = (command, entry.get("Icon", ""), entry.get("MimeType", ""))
     return programs
 
 

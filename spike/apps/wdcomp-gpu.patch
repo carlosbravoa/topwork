@@ -61,7 +61,7 @@ index 2157887..c53df9d 100644
  /* IPC_POINTER kinds. Button events carry the browser's button index in `arg`;
   * axis events carry the axis in `arg` and the delta, in pixels, in `value`. */
 diff --git a/compositor/src/wdcomp.c b/compositor/src/wdcomp.c
-index 823aa18..54a5443 100644
+index 823aa18..83b32d5 100644
 --- a/compositor/src/wdcomp.c
 +++ b/compositor/src/wdcomp.c
 @@ -44,11 +44,18 @@
@@ -724,11 +724,12 @@ index 823aa18..54a5443 100644
  static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		void *user) {
  	struct wdc_server *server = user;
-@@ -3574,6 +4076,15 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+@@ -3574,6 +4076,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		xdg->cfg_width = w;
  		xdg->cfg_height = h;
  		logdbg("w%u configure %dx%d", xdg->id, w, h);
-+		if (!xdg->xwin) {
++		/* Only for a size the person chose: an echo is the window's own. */
++		if (!xdg->xwin && !(flags & IPC_CONFIGURE_ECHO)) {
 +			xdg->resizing = true;
 +			if (!server->resize_timer) {
 +				server->resize_timer = wl_event_loop_add_timer(server->loop,
@@ -740,7 +741,7 @@ index 823aa18..54a5443 100644
  		toplevel_send_configure(toplevel);
  		/* A toplevel configure is only complete with its xdg_surface half. */
  		if (xdg->resource)
-@@ -3752,6 +4263,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+@@ -3752,6 +4264,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		break;
  	}
  
@@ -757,7 +758,7 @@ index 823aa18..54a5443 100644
  	case IPC_FOCUS: {
  		if (len < 5) return;
  		struct wdc_surface *focused =
-@@ -4654,6 +5175,8 @@ static void usage(FILE *out) {
+@@ -4654,6 +5176,8 @@ static void usage(FILE *out) {
  		"  -l, --layout NAME   xkb keyboard layout (default us)\n"
  		"      --variant NAME  xkb layout variant\n"
  		"      --no-force-shm  do not push the client's toolkit off the GPU\n"
@@ -766,7 +767,7 @@ index 823aa18..54a5443 100644
  		"  -v, --verbose       log damage rectangles and protocol detail\n"
  		"  -h, --help          this\n"
  		"\n"
-@@ -4691,11 +5214,13 @@ int main(int argc, char **argv) {
+@@ -4691,11 +5215,13 @@ int main(int argc, char **argv) {
  		.max_frames = 0,
  		.running = true,
  		.x_display = -1,
@@ -780,7 +781,7 @@ index 823aa18..54a5443 100644
  	bool ipc_mode = false;
  	const char *layout = "us";
  	const char *variant = NULL;
-@@ -4709,6 +5234,7 @@ int main(int argc, char **argv) {
+@@ -4709,6 +5235,7 @@ int main(int argc, char **argv) {
  		{"layout", required_argument, NULL, 'l'},
  		{"variant", required_argument, NULL, 'V'},
  		{"no-force-shm", no_argument, NULL, 'S'},
@@ -788,7 +789,7 @@ index 823aa18..54a5443 100644
  		/* Long-only: -S is taken, and this is not a thing anyone types twice. */
  		{"scale", required_argument, NULL, 'C'},
  		{"output", required_argument, NULL, 'O'},
-@@ -4782,6 +5308,9 @@ int main(int argc, char **argv) {
+@@ -4782,6 +5309,9 @@ int main(int argc, char **argv) {
  		case 'S':
  			force_shm = false;
  			break;
@@ -798,7 +799,7 @@ index 823aa18..54a5443 100644
  		case 'X':
  			server.xwayland = true;
  			break;
-@@ -4864,6 +5393,8 @@ int main(int argc, char **argv) {
+@@ -4864,6 +5394,8 @@ int main(int argc, char **argv) {
  		&server, cursor_manager_bind);
  	wl_global_create(server.display, &wp_viewporter_interface, 1, &server,
  		viewporter_bind);

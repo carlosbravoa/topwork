@@ -125,6 +125,8 @@ final class ManagerModel: ObservableObject {
         if selection == nil || !items.contains(where: { $0.id == selection }) {
             selection = items.first?.id
         }
+        // Read here and not when a machine is first selected, so its programs are there at once.
+        for item in items { reloadPrograms(item.instance) }
         refreshForwardStatus()
     }
 

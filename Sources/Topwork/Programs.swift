@@ -253,12 +253,17 @@ struct ProgramsSection: View {
     var body: some View {
         Section("Programs") {
             if programs.isEmpty {
-                Text(
-                    item.isRunning
-                        ? "No list yet. The virtual machine needs Topwork's program support (scripts/apps-setup.sh) and a moment after it starts."
-                        : "Start the virtual machine once to list its programs."
-                )
-                .font(.caption).foregroundStyle(.secondary)
+                if item.isRunning {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading the list of programs…")
+                    }
+                    Text("Ubuntu is asked for it when it has started. If nothing appears after a minute, the virtual machine has no program support yet (scripts/apps-setup.sh).")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Start the virtual machine once to list its programs.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 10) {
                     ForEach(programs) { program in

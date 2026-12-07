@@ -1195,6 +1195,15 @@ Two things found when the user tried it:
   a dot, which the reader skips, and renamed. (The second session also kept the Dock
   icon alive after the first had closed.)
 
+- **The manager's Dock menu** (`applicationDockMenu`: right click, or click and hold, on
+  Topwork's icon) has an Applications entry with the programs of the machines, to open
+  one without the manager's window; with several machines, one submenu each. Not seen
+  on screen.
+- **The list is there at once.** The manager read a machine's programs when its detail
+  first appeared and then every 3 s, so a newly selected machine showed none for a
+  moment. They are read with the list of machines now. A running machine without a list
+  yet shows "Loading the list of programs…" with a spinner.
+
 The launcher's icon carries a badge in the lower right corner: the penguin of Topwork's
 own icon on a disc in the icon's colours (`ProgramStore.drawBadge`, the same measures as
 `scripts/make-icon.swift`), so a program of a virtual machine is told apart from a Mac

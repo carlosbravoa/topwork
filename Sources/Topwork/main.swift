@@ -408,6 +408,59 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         return main
     }
 
+    /// The menu of Topwork's icon in the Dock (right click, or click and hold): the Linux
+    /// programs of the virtual machines, to open one without the manager's window. With
+    /// one machine they are listed directly; with several, under each machine's name.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let model = controller.model
+        model.reload()
+        let machines = model.items.compactMap { item -> (VMItem, [LinuxProgram])? in
+            guard item.instance.settings.customGPUIsAccelerated else { return nil }
+            let programs = ProgramStore.load(item.instance)
+            return programs.isEmpty ? nil : (item, programs)
+        }
+        guard !machines.isEmpty else { return nil }
+        func entries(_ item: VMItem, _ programs: [LinuxProgram]) -> NSMenu {
+            let menu = NSMenu(title: item.id)
+            for program in programs {
+                let entry = NSMenuItem(title: program.name, action: #selector(openProgram(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = [item.id, program.name]
+                if let url = program.iconURL, let image = NSImage(contentsOf: url) {
+                    image.size = NSSize(width: 16, height: 16)
+                    entry.image = image
+                }
+                menu.addItem(entry)
+            }
+            return menu
+        }
+        let applications: NSMenu
+        if machines.count == 1 {
+            applications = entries(machines[0].0, machines[0].1)
+        } else {
+            applications = NSMenu(title: "Applications")
+            for (item, programs) in machines {
+                applications.addItem(submenu: entries(item, programs), title: item.id)
+            }
+        }
+        let menu = NSMenu()
+        menu.addItem(submenu: applications, title: "Applications")
+        return menu
+    }
+
+    @objc private func openProgram(_ sender: NSMenuItem) {
+        guard let names = sender.representedObject as? [String], names.count == 2,
+            let item = controller.model.items.first(where: { $0.id == names[0] }),
+            let program = ProgramStore.load(item.instance).first(where: { $0.name == names[1] })
+        else { return }
+        do {
+            try ProgramStore.open(program, on: item.instance)
+        } catch {
+            controller.model.errorMessage = error.localizedDescription
+            controller.show()
+        }
+    }
+
     @objc private func newVM(_ sender: Any?) {
         controller.show()
         controller.model.showingNewSheet = true

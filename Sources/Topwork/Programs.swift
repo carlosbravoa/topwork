@@ -237,6 +237,21 @@ enum ProgramStore {
                 try? icns([("ic08", small), ("ic09", large)]).write(to: resources.appendingPathComponent("icon.icns"))
             }
         }
+        // The copied program carries Topwork's signature, which does not cover this bundle
+        // (its Info.plist and icon): macOS then calls the launcher damaged. The whole bundle
+        // is signed here, ad hoc, which is enough for an app made on this Mac.
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", app.path]
+        sign.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        sign.standardError = errors
+        try sign.run()
+        let said = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        sign.waitUntilExit()
+        guard sign.terminationStatus == 0 else {
+            throw PoCError("The launcher of \(program.name) could not be signed: \(said.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
         LSRegisterURL(app as CFURL, true)
         return app
     }

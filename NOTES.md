@@ -1425,3 +1425,16 @@ by that is tried again (three times, 20 seconds apart), and picks up where it wa
 Still as before: it needs the Mac's SSH key in the guest, the Internet, and builds in
 the guest. The place for this is the base image, so that new machines have it from the
 start.
+
+### Launchers "damaged" in 0.4.0
+
+With the 0.4.0 build, macOS refused every launcher: "“Text Editor” is damaged and can’t be
+opened". A launcher is a bundle made on the user's Mac around a copy of
+`TopworkLauncher`, which carries Topwork's Developer ID signature. That signature says
+nothing about the bundle's `Info.plist` and icon (`codesign -v`: "code has no resources
+but signature indicates they must be present"). Builds for development are signed without
+a timestamp and macOS let this pass; the release build, with a timestamp and notarized,
+it did not. The app now signs each launcher ad hoc (`/usr/bin/codesign --force --sign -`,
+part of macOS) after making it, which is valid for an app made on the same Mac. The
+release was not tried with launchers before it went out; a release check has to open a
+program from the built image.

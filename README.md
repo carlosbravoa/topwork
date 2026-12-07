@@ -235,13 +235,26 @@ work above goes into the engine and the guest agent, so both front ends get it.
 0. Split the engine into its own library target, with no change in behaviour. Not done
    yet: step 1 was built inside the VM process, behind `--apps`, to get an answer sooner.
 1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
-   vsock, with pointer and keyboard. **Done**, see "Spike: Linux programs as Mac windows"
-   in NOTES.md and `spike/apps/`. It was checked from the window's picture and scripted
-   input, not yet by a person in front of the screen.
+   vsock, with pointer and keyboard. **Done.**
 2. Replace the pixels with the resource number, so a GPU program draws straight to the
-   Mac window. This is the step that decides whether the approach is worth it.
-3. Menus and pop-ups as child windows, resizing from both sides, Retina scale.
-4. Clipboard and drag and drop, which the compositor sees directly.
+   Mac window. **Done, and the answer is yes.** At 60 frames a second the guest's
+   processor use fell from 172% to 6% in a 3D test and from 39% to 3% when scrolling
+   text, and the guest sends 2 kB/s instead of 12 to 16 MB/s. Programs keep OpenGL
+   (glmark2 scores 1567 against 150).
+3. Menus and pop-ups as child windows, resizing from both sides, Retina scale. **Done**,
+   with subsurfaces as well, which Firefox needs.
+4. Clipboard and drag and drop. **Text clipboard done, both ways.** No drag and drop.
+
+Steps 1 to 4 were checked from pictures of the windows and scripted input, with the
+Mac's screen locked: **nobody has looked at them on a screen yet.** Calculator, Text
+Editor and Firefox run, also all three at once. "Spike: Linux programs as Mac windows"
+in NOTES.md has the commands to try it, the measurements and the list of gaps. The
+compositor changes are a patch in `spike/apps/`; Finestra itself is untouched.
+
+**Next for the spike:** a person in front of the screen; show the GPU texture without
+reading it back (the host's cost, about 40% of a processor at 60 frames a second, is now
+the largest); keyboard layouts; drag and drop; icons and the Dock; a guest session
+without GNOME; Ubuntu 24.04; then step 0 and the decision on one app or two.
 
 **Questions the spike has to answer:**
 
@@ -268,11 +281,6 @@ work above goes into the engine and the guest agent, so both front ends get it.
   later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
   or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
   proposed pocket.
-- **Launching without the macOS warning.** Solved for the next release, and so no longer
-  in this list's sense "not feasible": `make notarize` signs the app and the disk image with
-  a Developer ID certificate, sends the image to Apple and staples the ticket. A 0.3.0
-  development image was accepted on 2026-12-06 and Gatekeeper reports it as "Notarized
-  Developer ID". The 0.2.0 download is still the ad hoc one described under "Install".
 
 ### To explore later
 

@@ -8,6 +8,8 @@ connection as its frame channel (fd 3) and the command as its client. From then 
 host and wdcomp talk directly: frames one way, input the other.
 """
 import os
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -68,6 +70,24 @@ def installed_programs():
     return programs
 
 
+def runs_a_snap(command):
+    """Whether the command's program is a snap, or Ubuntu's small script that starts one."""
+    try:
+        program = shutil.which(shlex.split(command)[0])
+    except (ValueError, IndexError):
+        return False
+    if not program:
+        return False
+    if os.path.realpath(program) == "/usr/bin/snap" or program.startswith("/snap/"):
+        return True
+    try:
+        with open(program, "rb") as file:
+            start = file.read(4096)
+    except OSError:
+        return False
+    return start.startswith(b"#!") and b"/snap/bin/" in start
+
+
 def serve(connection, number):
     try:
         request = read_line(connection)
@@ -86,11 +106,14 @@ def serve(connection, number):
             os.dup2(fd, 3)
 
         # The socket is named wayland-<number>: the only form a snap is allowed to open.
-        # The user's own session bus when there is one: snaps (Firefox) ask systemd for a
-        # scope through it and refuse to start without. A private bus otherwise.
+        # A private session bus keeps the program apart from a desktop session that may be
+        # running (its portals, its single-instance programs). Snaps (Firefox) are the
+        # exception: they ask systemd for a scope through the user's own bus and refuse to
+        # start without it.
         bus = f"/run/user/{os.getuid()}/bus"
         environment = dict(os.environ)
-        if os.path.exists(bus):
+        is_snap = runs_a_snap(words[2])
+        if is_snap and os.path.exists(bus):
             environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
             environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
             wrapper = []

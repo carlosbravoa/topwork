@@ -913,56 +913,137 @@ folder: all worked. Whether the notification appeared was not reported.
 
 ## Spike: Linux programs as Mac windows
 
-Step 1 of the desktop-less exploration (see the README's roadmap). Nothing here is a
-feature; it is in the build behind `--apps` so that it can be tried.
+The desktop-less exploration (see the README's roadmap). Nothing here is a feature; it is
+in the build behind `--apps` so that it can be tried. State on 7 December 2026: steps 1 to
+4 of the roadmap have a working first version, checked without a screen (see "How it was
+checked"). Nobody has yet looked at the windows on a real screen.
 
-**How it is put together.** In the guest, `spike/apps/wdrun.py` listens on vsock port 5003
-as the logged-in user. The host sends `run <scale> <command>`; the script starts
-Finestra's compositor as `dbus-run-session -- wdcomp --ipc --scale N -- <command>` and
-hands it the vsock connection as fd 3, wdcomp's frame channel. From there the Mac and
-wdcomp talk directly, with no process in between. On the Mac, `AppWindows.swift` reads
-wdcomp's messages and keeps one `NSWindow` per Linux window: `W` makes a window, `U` a
-borderless child window for a pop-up, `F` lands a rectangle of RGBA pixels (unpacked with
-the Compression framework: zlib's 2-byte header is skipped, the rest is raw deflate), `T`
-sets the title, `X` closes. Back go pointer, key (Mac key codes mapped to evdev), focus,
-size (`C`) and close (`K`) messages, and an `A` for every frame. wdcomp is unchanged.
+**To try it.** The VM must be running (start it from the manager) and built from this
+tree (`make build`). The guest must have been created by Topwork with GPU acceleration.
 
-**To try it** (the VM must be running and someone logged in to Ubuntu):
+    scripts/apps-setup.sh check2604          # once per boot of the VM; first time ~1 min
+    A=build/Topwork.app/Contents/MacOS/Topwork
+    $A --apps check2604 list                 # installed programs: name<TAB>command
+    $A --apps check2604 rungpu 2 firefox
+    $A --apps check2604 rungpu 2 gnome-text-editor
+    $A --apps check2604 run 2 gnome-calculator     # the same without the GPU, for comparison
 
-    # in Ubuntu, once: build wdcomp and start the launcher
-    sudo apt install libwayland-dev libxkbcommon-dev libxcb1-dev zlib1g-dev make gcc pkg-config
-    git clone https://github.com/carlosbravoa/finestra ~/wd && make -C ~/wd/compositor
-    python3 wdrun.py        # from spike/apps/ of this repository
-    # on the Mac
-    Topwork.app/Contents/MacOS/Topwork --apps <vm> run 2 gnome-calculator
+`2` is the scale (pixels per point; 2 for a Retina screen). `apps-setup.sh` copies
+`spike/apps/` to the guest and runs `install.sh` there: build tools, a clone of Finestra at
+commit 0cf0304 with `wdcomp-gpu.patch` applied, the user added to the `render` group, and
+`wdrun.py` started. Nothing is installed as a service; after a reboot of the VM the script
+is run again (a few seconds).
 
-**What was seen** (Ubuntu 26.04, `check2604`, with the Mac's screen locked, so through
-`--apps <vm> dump`, which writes each window's picture to `app-<id>.png`, and scripted
-input):
+**How it is put together.** In the guest, `wdrun.py` listens on vsock port 5003 as the
+user. The host sends `run <scale> <command>` or `rungpu <scale> <command>`; the script
+starts Finestra's compositor, wdcomp, with that program as its only client and the vsock
+connection as wdcomp's frame channel (fd 3). From there the Mac and wdcomp talk directly.
+On the Mac, `AppWindows.swift` keeps one `NSWindow` per Linux window. Messages are those
+of Finestra's `ipc.h` plus one new one (`M`).
 
-- gnome-calculator arrives as one window, 800 by 616 points at scale 2, sharp, with the
-  right colours and its own GTK title bar. 785 frames in the session.
-- Clicks on 7, ×, 6, = give 42. Keys reach it (`=`, `1`, Return).
-- Clicking "Basic" opens its menu as a second surface, a pop-up at 284,40 of the window,
-  with the right picture.
-- Resizing the Mac window to 600 points wide makes the program draw 1200 pixels wide. The
-  height did not follow the request (700 asked, 616 kept); not looked into.
-- Closing asks the program, it quits, the compositor ends and the Mac windows go away.
+- **CPU path (`run`)**: wdcomp tells the program to draw without the GPU, copies each
+  damaged rectangle, packs it with zlib and sends it (`F`). wdcomp unchanged.
+- **GPU path (`rungpu`)**: wdcomp (patched) offers `zwp_linux_dmabuf_v1` version 4, so
+  the program draws with virgl on the app's GPU device and hands over its buffers as
+  dmabufs. wdcomp imports each one into its own handle on the render node and asks the
+  kernel which virtio-gpu resource it is (`DRM_IOCTL_PRIME_FD_TO_HANDLE`, then
+  `DRM_IOCTL_VIRTGPU_RESOURCE_INFO`). On each commit it waits for the buffer's fence
+  (`poll` on the dmabuf) and sends 34 bytes: window, resource number, the window's
+  rectangle in the buffer, scale, whether it has alpha (`M`). The app reads that resource
+  on its GPU thread (`CustomGPU.readResource`, the same read-back the desktop's display
+  uses), crops it and shows it. The buffer goes back to the program when the Mac
+  acknowledges the frame; if the program commits faster, only the newest waits.
+- The guest has two virtio-gpu devices (Apple's and the app's). wdcomp picks the first
+  render node whose driver reports 3D (`VIRTGPU_PARAM_3D_FEATURES`).
+- Frames are acknowledged at most 60 times a second per window, so a program that draws
+  as fast as it can no longer keeps a processor busy. `TOPWORK_APPS_FPS=0` in the VM
+  process's environment removes the limit.
 
-**Not seen yet.** The windows on a real screen: where pop-ups land, moving a window by the
-program's title bar (`V` is wired to `performDrag`), the cursor shape, scrolling, typing
-with modifiers, focus between several windows. Several programs at once. Anything through
-Xwayland. Speed: every frame is copied and packed on the CPU, and wdcomp tells programs
-to draw without the GPU; step 2 of the spike is about exactly that.
+**Measured** (Apple M5, macOS 27.0, guest Ubuntu 26.04 with 4 processors, scale 2, the
+Mac's screen locked; guest CPU from `top` over 5 s, 100% = one processor; host CPU is the
+VM helper process, which includes the GPU device and the windows):
 
-**First answers to the roadmap's questions.**
+| Test | Path | Frames/s | Sent by the guest | Guest CPU | Host CPU |
+| --- | --- | --- | --- | --- | --- |
+| Text editor, 4000 lines, scrolling 12 px per frame, window 800x600 pt | CPU | 60 | 12.5 MB/s | 39% (wdcomp 30, program 9) | 32% |
+| same | GPU | 60 | 2 kB/s | 3% | 37% |
+| glmark2 `shading`, 1600x1000 px | CPU | 59 | 16 MB/s | 172% (program 104, wdcomp 69) | 40% |
+| same | GPU | 60 | 2 kB/s | 6% | 45% |
 
+glmark2's own score, which counts frames drawn and not frames shown: 150 on the CPU path
+(llvmpipe), 1567 on the GPU path (`virgl (Apple M5)`). So the answer to the roadmap's
+step 2 is yes: the resource number is enough, programs keep OpenGL, and the guest's work
+for showing a window falls to almost nothing. The host's cost did not fall: it is the
+read-back of the whole window from the GPU into memory for every frame, which the desktop
+display also pays. Showing the texture without the read-back (an `IOSurface` shared
+between Apple's OpenGL and Core Animation) is the next gain, for the desktop too.
+
+**What works** (all on `check2604`, Ubuntu 26.04):
+
+- gnome-calculator, gnome-text-editor, Firefox (snap), weston-simple-egl, glmark2, on the
+  GPU path; the first two also on the CPU path. Three programs at once, each with its own
+  compositor and its own windows.
+- Pop-ups as borderless child windows (the calculator's menu).
+- Subsurfaces: Firefox draws its page and its interface in surfaces inside the window.
+  They are layers in the Mac window, placed and stacked as wdcomp says (`S`), and the
+  pointer goes to the one under it.
+- Resizing from the Mac, both ways. This needed a change in wdcomp: GTK 4 takes a
+  configured size as an upper bound and keeps the size it remembers when that is
+  smaller, so windows could shrink and never grow. wdcomp now sends the `resizing` state
+  with sizes that come from the shell and drops it 300 ms after the last one, as a
+  desktop does when a drag ends. (The Mac side also asked for the wrong height before:
+  it used the window's layout rectangle, which leaves out the title bar strip.)
+- Clipboard, text, both ways: what the program copies becomes the Mac's clipboard (`Y`
+  up); the Mac's clipboard is offered to the program when one of its windows becomes the
+  key window (`Y` down). Checked with the text editor: pasted a string from `pbcopy`,
+  then select all and copy gave the whole 447 kB document to `pbpaste`.
+- Command is sent as Ctrl, so Command-C, -V, -S and so on do what a Mac user expects. A
+  key pressed with Command goes to the Linux program and not to the app's menu, so
+  Command-Q closes that program's window and does not shut the VM down.
+- The pointer shape the program asks for (`R`, cursor-shape-v1) as the nearest Mac
+  cursor.
+- `--apps <vm> list`: the programs the desktop's menu would show, from the `.desktop`
+  files (25 on this VM).
+
+**How it was checked.** With the screen locked, so not by eye. `--apps <vm> dump` writes
+for each window `app-<id>.png` (the pictures composed by hand) and `app-<id>-view.png`
+(the view as AppKit draws it, layers included, which is what a screen would show apart
+from the window frame). Input was scripted: `click`, `key`, `combo`, `scroll`, `resize`,
+`offer`, `close` (see `LinuxAppSession.script`). `TOPWORK_APPS_DEBUG=1` logs every GPU
+frame.
+
+**Known gaps and things seen.**
+
+- Not looked at on a screen: where pop-ups land, moving a window by the program's title
+  bar (`V` is wired to `performDrag`), cursor shapes, real scrolling and typing, focus
+  between windows, the look of the window frame around a GTK title bar.
+- The keyboard is mapped by position for a US layout; other layouts and input methods are
+  not handled. Clipboard is text only. No drag and drop.
+- `es2gears_wayland` (libdecor) draws only a strip 43 pixels high on both paths; not
+  looked into. Programs that expect the desktop to draw their title bar get none.
+- Snaps need the user's own session bus (they ask systemd for a scope), so `wdrun.py`
+  uses it for them and a private bus (`dbus-run-session`) for everything else. On the
+  user's bus, with a GNOME session also running, the first start waits about 25 s for a
+  portal that does not answer. What a guest with no GNOME session needs is still open.
+- The program draws without a seat, so the user must be in the `render` group.
+- Xwayland programs were not tried on the GPU path. 24.04 was not tried at all.
+- The dmabuf code takes one-plane buffers only and trusts the client's size and format.
+- The wdcomp changes are a patch in this repository (`spike/apps/wdcomp-gpu.patch`);
+  nothing was pushed to Finestra.
+- A build problem met on the way: `codesign --timestamp` needs Apple's server, and when
+  it does not answer the bundle is left half signed and the VM process is killed at start
+  ("Code Signature Invalid"). Running `make build` again fixes it.
+
+**Answers so far to the roadmap's questions.**
+
+- Resource number for every buffer: yes on 26.04's stock kernel (7.0), for GTK 4,
+  Firefox and plain EGL programs. 24.04 not tried.
 - Title bars: GNOME programs bring their own. The Mac window has a transparent, empty
   title bar and hidden buttons, so it keeps the Mac's shadow, corners and resize edges
-  while the program's bar shows. Programs that expect a title bar from the desktop are
-  not handled yet.
-- Session: `dbus-run-session` was enough for the calculator, beside a running GNOME
-  session. What a guest without GNOME needs is still open.
+  while the program's bar shows.
+- Finding programs: the `.desktop` files give names and commands (`list`). Icons and the
+  Dock are not done: every Linux window belongs to the VM's helper app.
+- Session: see the gaps above.
 
 ## Findings
 

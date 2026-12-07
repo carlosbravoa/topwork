@@ -397,6 +397,7 @@ final class LinuxAppSession: NSObject {
     func dumpWindows() {
         for surface in surfaces.values {
             surface.writePNG(to: instance.directory.appendingPathComponent("app-\(surface.id).png"))
+            surface.writeViewPNG(to: instance.directory.appendingPathComponent("app-\(surface.id)-view.png"))
         }
     }
 
@@ -676,6 +677,13 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         for sub in subs where sub.z >= 0 { paint(sub.picture.image(), sub.frame) }
         guard let image = context.makeImage() else { return }
         let bitmap = NSBitmapImageRep(cgImage: image)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    /// The view as AppKit draws it, layers and all: a check of the layout without a screen.
+    func writeViewPNG(to url: URL) {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
         try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }
 

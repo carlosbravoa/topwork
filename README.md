@@ -211,8 +211,15 @@ The compositor has to speak Wayland first: X11 is deprecated in Ubuntu 26.04, an
 stays only as the wrapper for old programs. Finestra has the same author as Topwork, so its
 code can be used here without licence questions.
 
+**Where it lives.** In this repository, on the same engine. Before the spike, the engine
+(VM, GPU device, guest channel, image preparation) becomes a library target of its own; the
+manager is one front end and the spike a second, small one. Whether the result ships as an
+option of Topwork or as a second app is decided after the spike. The desktop integration
+work above goes into the engine and the guest agent, so both front ends get it.
+
 **The spike, in steps:**
 
+0. Split the engine into its own library target, with no change in behaviour.
 1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
    vsock, with pointer and keyboard. This tests the window and input model, not speed.
 2. Replace the pixels with the resource number, so a GPU program draws straight to the

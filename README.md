@@ -259,6 +259,9 @@ use at 60 frames a second, and it also needs a look on a real screen.
 The manager lists a machine's programs with their icons, a click opens one (starting the machine without
 its desktop window if needed), and each can get a small launcher app in `~/Applications/Topwork`.
 
+A running machine switches between the two at any time: Show Desktop and Hide Desktop in the manager
+and in Topwork's Dock menu. Each open program has its own icon in the Dock.
+
 Files can be opened with a Linux program from the Finder (Open With, or dropped on a launcher), and the
 programs' notifications appear as Mac notifications.
 

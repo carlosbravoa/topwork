@@ -1123,6 +1123,8 @@ final class LinuxApps {
     private var watcher: DispatchSourceFileSystemObject?
     /// The manager asked for the desktop's window of a machine started for its programs.
     var onShowDesktop: (() -> Void)?
+    /// …or for it to be put away, the machine going on for its programs.
+    var onHideDesktop: (() -> Void)?
 
     init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
@@ -1547,6 +1549,8 @@ final class LinuxApps {
                 openProgram(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
             } else if words.first == "desktop" {
                 onShowDesktop?()
+            } else if words.first == "hidedesktop" {
+                onHideDesktop?()
             } else if words.first == "programs" {
                 refreshPrograms()
             } else if words.first == "list" {

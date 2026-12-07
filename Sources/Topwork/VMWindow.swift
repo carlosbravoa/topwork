@@ -206,6 +206,11 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Puts the window away; the machine keeps running.
+    func hide() {
+        window.orderOut(nil)
+    }
+
     func setStatus(_ text: String) {
         statusLabel.stringValue = text
     }
@@ -359,8 +364,13 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
 
     // MARK: NSWindowDelegate
 
+    /// Asked when the window's close button is used on a running machine. True: the
+    /// window was only put away and the machine goes on (it is in use for its programs).
+    var onCloseRequest: (() -> Bool)?
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard isRunning else { return true }
+        if onCloseRequest?() == true { return false }
         requestShutdown()
         return false
     }

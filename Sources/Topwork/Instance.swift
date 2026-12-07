@@ -143,6 +143,8 @@ struct Instance {
     }
     var machineIdentifierURL: URL { directory.appendingPathComponent("machine-id") }
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
+    /// There while the running machine shows its desktop's window; the manager reads it.
+    var desktopShownURL: URL { directory.appendingPathComponent("desktop-shown") }
     /// Present when the user chose the password: its SHA-512 crypt hash, and no `guest-password`.
     var passwordHashURL: URL { directory.appendingPathComponent("guest-password-hash") }
     var hasChosenPassword: Bool { FileManager.default.fileExists(atPath: passwordHashURL.path) }

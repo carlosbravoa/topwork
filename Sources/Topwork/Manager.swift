@@ -10,11 +10,13 @@ import SwiftUI
 struct VMItem: Identifiable, Equatable {
     var instance: Instance
     var pid: pid_t?
+    /// Whether the running machine shows its desktop's window (or only its programs).
+    var desktopShown = false
     var id: String { instance.name }
     var isRunning: Bool { pid != nil }
 
     static func == (a: VMItem, b: VMItem) -> Bool {
-        a.instance.name == b.instance.name && a.pid == b.pid
+        a.instance.name == b.instance.name && a.pid == b.pid && a.desktopShown == b.desktopShown
             && a.instance.settings.summary == b.instance.settings.summary
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
             && a.instance.settings.portForwards == b.instance.settings.portForwards
@@ -120,7 +122,10 @@ final class ManagerModel: ObservableObject {
     func reload() {
         items = InstanceStore.names().compactMap { name in
             guard let instance = try? Instance.load(name: name) else { return nil }
-            return VMItem(instance: instance, pid: InstanceStore.runningPID(name))
+            let pid = InstanceStore.runningPID(name)
+            return VMItem(
+                instance: instance, pid: pid,
+                desktopShown: pid != nil && FileManager.default.fileExists(atPath: instance.desktopShownURL.path))
         }
         if selection == nil || !items.contains(where: { $0.id == selection }) {
             selection = items.first?.id
@@ -139,6 +144,9 @@ final class ManagerModel: ObservableObject {
         for index in items.indices {
             let pid = InstanceStore.runningPID(items[index].id)
             if items[index].pid != pid { items[index].pid = pid }
+            let shown = pid != nil
+                && FileManager.default.fileExists(atPath: items[index].instance.desktopShownURL.path)
+            if items[index].desktopShown != shown { items[index].desktopShown = shown }
         }
         refreshForwardStatus()
     }
@@ -234,6 +242,17 @@ final class ManagerModel: ObservableObject {
             try? LinuxApps.post("desktop", to: item.instance)
         }
         NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+
+    /// Puts the desktop's window of a running machine away; it runs on for its programs.
+    func hideDesktop(_ name: String) {
+        guard let item = items.first(where: { $0.id == name }), item.isRunning else { return }
+        try? LinuxApps.post("hidedesktop", to: item.instance)
+    }
+
+    func toggleDesktop(_ name: String) {
+        guard let item = items.first(where: { $0.id == name }) else { return }
+        if item.desktopShown { hideDesktop(name) } else { show(name) }
     }
 
     /// Asks the VM's process to shut the guest down. It stops by force after 30 seconds.
@@ -378,12 +397,13 @@ private struct VMDetail: View {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(name).font(.title2.weight(.semibold))
-                        Text("\(settings.releaseTitle) · \(item.isRunning ? "Running" : "Stopped")")
+                        Text("\(settings.releaseTitle) · \(!item.isRunning ? "Stopped" : item.desktopShown ? "Running" : "Running, desktop hidden")")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
                     if item.isRunning {
-                        Button("Show Window") { model.show(name) }
+                        // The desktop in a window, or only the programs: switched while it runs.
+                        Button(item.desktopShown ? "Hide Desktop" : "Show Desktop") { model.toggleDesktop(name) }
                         Button("Shut Down") { model.shutDown(name) }
                     } else {
                         Button("Start") { model.start(name) }

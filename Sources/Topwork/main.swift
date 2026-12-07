@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var quitPending = false
     private var ownsPIDFile = false
     private var programsOnly = CommandLine.arguments.contains("--programs")
+    private let startedForPrograms = CommandLine.arguments.contains("--programs")
     /// Keeps App Nap away: a VM has to keep its timing when the window is hidden or the
     /// screen is locked.
     private let activity = ProcessInfo.processInfo.beginActivity(
@@ -47,6 +48,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             vmWindow.show()
             NSApp.activate(ignoringOtherApps: true)
+        }
+        // The close button of the desktop's window, on a machine that also shows programs
+        // (or was started for them), puts the desktop away instead of shutting down.
+        vmWindow.onCloseRequest = { [weak self] in
+            guard let self, self.startedForPrograms || self.linuxApps?.hasPrograms == true else { return false }
+            self.hideDesktop()
+            return true
         }
         handleTerminationSignals()
 
@@ -135,12 +143,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             copy: { gpu.copyResource($0, crop: $1, into: $2, completion: $3) })
                     }
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
-                    apps.onShowDesktop = { [weak self] in
-                        self?.programsOnly = false
-                        NSApp.setActivationPolicy(.regular)
-                        self?.vmWindow.show()
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
+                    apps.onShowDesktop = { [weak self] in self?.showDesktop() }
+                    apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
+                    self.noteDesktop()
                     apps.watchRequests()
                     // Keeps the manager's list of this machine's programs current.
                     apps.refreshPrograms(patience: 180)
@@ -224,6 +229,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// The two ways to use a running machine, switched while it runs: its desktop in a
+    /// window, or only its programs in Mac windows. The desktop session in the guest runs
+    /// either way; this shows or puts away its window, and with it this process's place
+    /// in the Dock.
+    private func showDesktop() {
+        programsOnly = false
+        NSApp.setActivationPolicy(.regular)
+        vmWindow.show()
+        NSApp.activate(ignoringOtherApps: true)
+        noteDesktop()
+    }
+
+    private func hideDesktop() {
+        guard vmWindow.isRunning else { return }
+        log("Desktop put away; the machine runs on for its programs")
+        programsOnly = true
+        vmWindow.hide()
+        NSApp.setActivationPolicy(.accessory)
+        noteDesktop()
+    }
+
+    /// Tells the manager whether the desktop's window is shown, through a file.
+    private func noteDesktop() {
+        guard let instance = try? Instance.load(name: instanceName) else { return }
+        if vmWindow.isOnScreen {
+            try? "".write(to: instance.desktopShownURL, atomically: true, encoding: .utf8)
+        } else {
+            try? FileManager.default.removeItem(at: instance.desktopShownURL)
+        }
+    }
+
+    @objc private func hideDesktopFromMenu(_ sender: Any?) { hideDesktop() }
+
     /// Without the desktop's window the machine keeps running for its programs' windows,
     /// also between two of them; it is stopped from the manager or by quitting.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !programsOnly }
@@ -233,15 +271,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows {
             log("Reopened with no window on screen: showing the desktop")
-            programsOnly = false
-            NSApp.setActivationPolicy(.regular)
-            vmWindow.show()
+            showDesktop()
         }
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         linuxApps?.endLaunchers()
+        if let instance = try? Instance.load(name: instanceName) {
+            try? FileManager.default.removeItem(at: instance.desktopShownURL)
+        }
         portForwarder?.stop()
         if ownsPIDFile { try? FileManager.default.removeItem(at: InstanceStore.pidURL(instanceName)) }
     }
@@ -282,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.addItem(submenu: app, title: "Topwork")
 
         let machine = NSMenu(title: "Virtual Machine")
+        machine.addItem(withTitle: "Hide Desktop", action: #selector(hideDesktopFromMenu(_:)), keyEquivalent: "")
         machine.addItem(withTitle: "Pause", action: #selector(togglePause(_:)), keyEquivalent: "")
         machine.addItem(.separator())
         machine.addItem(withTitle: "Shut Down Guest", action: #selector(shutDown(_:)), keyEquivalent: "")
@@ -419,7 +459,8 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             let programs = ProgramStore.load(item.instance)
             return programs.isEmpty ? nil : (item, programs)
         }
-        guard !machines.isEmpty else { return nil }
+        let running = model.items.filter(\.isRunning)
+        guard !machines.isEmpty || !running.isEmpty else { return nil }
         func entries(_ item: VMItem, _ programs: [LinuxProgram]) -> NSMenu {
             let menu = NSMenu(title: item.id)
             for program in programs {
@@ -434,18 +475,35 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
             }
             return menu
         }
-        let applications: NSMenu
-        if machines.count == 1 {
-            applications = entries(machines[0].0, machines[0].1)
-        } else {
-            applications = NSMenu(title: "Applications")
-            for (item, programs) in machines {
-                applications.addItem(submenu: entries(item, programs), title: item.id)
-            }
-        }
         let menu = NSMenu()
-        menu.addItem(submenu: applications, title: "Applications")
+        if !machines.isEmpty {
+            let applications: NSMenu
+            if machines.count == 1 {
+                applications = entries(machines[0].0, machines[0].1)
+            } else {
+                applications = NSMenu(title: "Applications")
+                for (item, programs) in machines {
+                    applications.addItem(submenu: entries(item, programs), title: item.id)
+                }
+            }
+            menu.addItem(submenu: applications, title: "Applications")
+        }
+        // Each running machine: its desktop's window, shown or put away.
+        for item in running {
+            let shown = item.desktopShown
+            let entry = NSMenuItem(
+                title: (shown ? "Hide Desktop" : "Show Desktop") + (running.count > 1 ? " of \(item.id)" : ""),
+                action: #selector(toggleDesktop(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = item.id
+            menu.addItem(entry)
+        }
         return menu
+    }
+
+    @objc private func toggleDesktop(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        controller.model.toggleDesktop(name)
     }
 
     @objc private func openProgram(_ sender: NSMenuItem) {

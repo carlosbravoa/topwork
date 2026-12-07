@@ -1220,6 +1220,34 @@ window and the launcher left 10 s later; closing a program's window ended its la
 Not checked: the icons in the Dock, raise by click (the request arrives; whether the
 windows come forward needs a screen), Command-Tab.
 
+### Desktop and programs, switched while the machine runs
+
+A running machine can show its desktop's window or put it away, any number of times.
+Nothing changes in the guest: its desktop session runs either way. What changes is on the
+Mac: the window, and whether the machine's process is in the Dock (`regular`) or not
+(`accessory`).
+
+- `AppDelegate.showDesktop` / `hideDesktop` in the machine's process, asked for by the
+  requests `desktop` and `hidedesktop`, by "Hide Desktop" in its Virtual Machine menu,
+  and by the close button of the desktop's window when the machine also shows programs
+  or was started for them (`VMWindow.onCloseRequest`). On a machine used only as a
+  desktop the close button shuts it down, as before.
+- The manager knows which it is from a file, `<instance>/desktop-shown`, there while the
+  window is shown. Its button reads "Show Desktop" or "Hide Desktop", the status line
+  "Running, desktop hidden", and Topwork's Dock menu has the same entry per running
+  machine.
+- With the desktop away the machine counts as running for its programs: the idle
+  shutdown applies if it is set, also to a machine that was started as a desktop.
+- The two are views of one machine, not one set of windows: a program opened as a Mac
+  window is not on the desktop, and one started on the desktop is not a Mac window.
+  They share files, settings and services. A single-instance program open in one view
+  may answer a second start in the other by using the first.
+
+Checked on check2604: started as a desktop, hidden, a program opened, desktop shown,
+hidden again, program closed; the window's visibility and the file followed each step
+and the machine stayed up. Not checked: the close button, the buttons and menu entries
+on screen.
+
 ## Frames stay on the GPU
 
 Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into

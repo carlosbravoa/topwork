@@ -207,6 +207,10 @@ can show it in the window with no copy. Programs keep OpenGL and Vulkan.
   RDP. Heavy, and the window manager stays in the guest.
 - X11 only (Xpra, XQuartz). Leaves out Wayland programs and the GPU.
 
+The compositor has to speak Wayland first: X11 is deprecated in Ubuntu 26.04, and Xwayland
+stays only as the wrapper for old programs. Finestra has the same author as Topwork, so its
+code can be used here without licence questions.
+
 **The spike, in steps:**
 
 1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
@@ -227,7 +231,6 @@ can show it in the window with no copy. Programs keep OpenGL and Vulkan.
 - How are programs found and started (their `.desktop` files), and do they appear in the
   Dock?
 - One VM for all programs, started on demand and stopped when the last window closes?
-- Finestra has its own licence terms; Topwork is GPL-3.0. Which parts can be shared?
 
 ### Not feasible right now
 

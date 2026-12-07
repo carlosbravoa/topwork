@@ -61,6 +61,18 @@ final class ManagerModel: ObservableObject {
         didSet { if showingNewSheet && !oldValue { resetDraft() } }
     }
     @Published var confirmingDelete = false
+    /// The Linux programs of each virtual machine, and a line of status under them.
+    @Published var programs: [String: [LinuxProgram]] = [:]
+    @Published var programsMessage: [String: String] = [:]
+    private var programsDate: [String: Date] = [:]
+
+    /// Reads a machine's list of programs again when its file has changed.
+    func reloadPrograms(_ instance: Instance) {
+        let date = ProgramStore.listDate(instance)
+        guard programs[instance.name] == nil || date != programsDate[instance.name] else { return }
+        programsDate[instance.name] = date
+        programs[instance.name] = ProgramStore.load(instance)
+    }
     // The new virtual machine being filled in. Kept here rather than in view state: the
     // SwiftUI state macros need the full Xcode toolchain, and this builds without it.
     @Published var draftName = ""
@@ -213,6 +225,10 @@ final class ManagerModel: ObservableObject {
 
     func show(_ name: String) {
         guard let pid = InstanceStore.runningPID(name) else { return }
+        // A machine started for its programs has no desktop window yet; this asks for it.
+        if let item = items.first(where: { $0.id == name }) {
+            try? "desktop".write(to: LinuxApps.requestURL(item.instance), atomically: true, encoding: .utf8)
+        }
         NSRunningApplication(processIdentifier: pid)?.activate()
     }
 
@@ -253,11 +269,12 @@ enum VMLauncher {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    static func start(_ name: String) throws {
+    static func start(_ name: String, programsOnly: Bool = false) throws {
         guard InstanceStore.runningPID(name) == nil else { return }
+        let arguments = programsOnly ? [name, "--programs"] : [name]
         if let helperURL {
             let configuration = NSWorkspace.OpenConfiguration()
-            configuration.arguments = [name]
+            configuration.arguments = arguments
             configuration.createsNewApplicationInstance = true
             NSWorkspace.shared.openApplication(at: helperURL, configuration: configuration) {
                 _, error in
@@ -267,7 +284,7 @@ enum VMLauncher {
             // Not running from the assembled bundle (for example straight from `swift build`).
             let process = Process()
             process.executableURL = Bundle.main.executableURL
-            process.arguments = [name]
+            process.arguments = arguments
             try process.run()
         }
     }
@@ -369,6 +386,11 @@ private struct VMDetail: View {
                             .buttonStyle(.borderedProminent)
                     }
                 }
+            }
+
+            // Linux programs in Mac windows need the frames on the Mac's GPU.
+            if settings.customGPUIsAccelerated {
+                ProgramsSection(model: model, item: item)
             }
 
             Section("Resources") {

@@ -55,7 +55,8 @@ final class LinuxAppSession: NSObject {
     /// program draws per point.
     static func start(
         _ command: String, scale: Int, gpu: Bool = false, instance: Instance, vm: VZVirtualMachine,
-        readResource: ResourceReader?, completion: @escaping (LinuxAppSession?) -> Void
+        readResource: ResourceReader?, quiet: Bool = false,
+        completion: @escaping (LinuxAppSession?) -> Void
     ) {
         guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
             completion(nil)
@@ -63,7 +64,7 @@ final class LinuxAppSession: NSObject {
         }
         device.connect(toPort: guestPort) { result in
             guard case .success(let connection) = result else {
-                log("Apps: nothing listens on vsock port \(guestPort) in the guest")
+                if !quiet { log("Apps: nothing listens on vsock port \(guestPort) in the guest") }
                 completion(nil)
                 return
             }
@@ -1025,6 +1026,8 @@ final class LinuxApps {
     private let readResource: LinuxAppSession.ResourceReader?
     private var sessions: [LinuxAppSession] = []
     private var watcher: DispatchSourceFileSystemObject?
+    /// The manager asked for the desktop's window of a machine started for its programs.
+    var onShowDesktop: (() -> Void)?
 
     init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
@@ -1045,6 +1048,123 @@ final class LinuxApps {
         source.setCancelHandler { close(descriptor) }
         source.resume()
         watcher = source
+        // A request written just before this virtual machine started (a program opened
+        // while it was stopped) is taken now; an old one is left over and dropped.
+        let url = Self.requestURL(instance)
+        if let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
+            if date.timeIntervalSinceNow > -60 { takeRequest() } else { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Where the manager and the launchers find the programs of a virtual machine: a list
+    /// (`programs.tsv`: name, command, icon file) and the icons as PNG.
+    static func cacheURL(_ instance: Instance) -> URL {
+        instance.directory.appendingPathComponent("apps", isDirectory: true)
+    }
+
+    /// One request to the guest's runner and its whole answer. Tried again while the guest
+    /// is still starting, for up to `patience` seconds.
+    private func ask(_ request: String, patience: TimeInterval = 0, completion: @escaping (Data?) -> Void) {
+        guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else { return completion(nil) }
+        let deadline = Date().addingTimeInterval(patience)
+        func attempt() {
+            device.connect(toPort: LinuxAppSession.guestPort) { result in
+                guard case .success(let connection) = result else {
+                    if Date() < deadline {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { attempt() }
+                    } else {
+                        completion(nil)
+                    }
+                    return
+                }
+                let descriptor = connection.fileDescriptor
+                Thread.detachNewThread {
+                    let line = Array("\(request)\n".utf8)
+                    _ = write(descriptor, line, line.count)
+                    var answer = Data()
+                    var buffer = [UInt8](repeating: 0, count: 65536)
+                    while true {
+                        let got = read(descriptor, &buffer, buffer.count)
+                        if got <= 0 { break }
+                        answer.append(contentsOf: buffer[0..<got])
+                    }
+                    DispatchQueue.main.async {
+                        connection.close()
+                        completion(answer)
+                    }
+                }
+            }
+        }
+        attempt()
+    }
+
+    /// Fetches the list of programs and their icons from the guest into the cache.
+    func refreshPrograms(patience: TimeInterval = 0) {
+        let directory = Self.cacheURL(instance)
+        ask("list", patience: patience) { [weak self] answer in
+            guard let self, let answer, !answer.isEmpty,
+                let text = String(data: answer, encoding: .utf8)
+            else { return }
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var lines: [String] = []
+            var icons: [(name: String, file: String)] = []
+            for line in text.split(separator: "\n") {
+                let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                guard fields.count >= 2 else { continue }
+                let icon = fields.count > 2 ? fields[2] : ""
+                // The icon's file is named after the program; anything odd in the name is dropped.
+                let file = fields[0].unicodeScalars.map {
+                    CharacterSet.alphanumerics.contains($0) ? String($0) : "-"
+                }.joined() + ".png"
+                lines.append("\(fields[0])\t\(fields[1])\t\(icon.isEmpty ? "" : file)")
+                if !icon.isEmpty { icons.append((icon, file)) }
+            }
+            // One icon at a time: the runner takes few connections at once.
+            func next(_ index: Int) {
+                guard index < icons.count else {
+                    try? lines.sorted().joined(separator: "\n").write(
+                        to: directory.appendingPathComponent("programs.tsv"), atomically: true, encoding: .utf8)
+                    log("Apps: \(lines.count) programs listed")
+                    return
+                }
+                self.ask("icon \(icons[index].name)") { data in
+                    if let data, !data.isEmpty {
+                        try? data.write(to: directory.appendingPathComponent(icons[index].file), options: .atomic)
+                    }
+                    next(index + 1)
+                }
+            }
+            next(0)
+        }
+    }
+
+    /// Opens a program the way the manager and the launchers ask for it: on the GPU, at the
+    /// screen's scale, waiting for a guest that is still starting.
+    private func openProgram(_ command: String, patience: TimeInterval = 180) {
+        let scale = Int((NSScreen.main?.backingScaleFactor ?? 2).rounded())
+        let deadline = Date().addingTimeInterval(patience)
+        func attempt() {
+            LinuxAppSession.start(
+                command, scale: max(1, min(3, scale)), gpu: true, instance: instance, vm: vm,
+                readResource: readResource, quiet: true
+            ) { [weak self] session in
+                guard let self else { return }
+                guard let session else {
+                    if Date() < deadline {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { attempt() }
+                    } else {
+                        log("Apps: gave up on “\(command)”: the guest's runner did not answer")
+                    }
+                    return
+                }
+                self.sessions.append(session)
+                session.onEnd = { [weak self, weak session] in
+                    self?.sessions.removeAll { $0 === session }
+                }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        attempt()
     }
 
     static func listURL(_ instance: Instance) -> URL {
@@ -1093,9 +1213,18 @@ final class LinuxApps {
                         self?.sessions.removeAll { $0 === session }
                     }
                 }
+            } else if words.count >= 2, words[0] == "open" {
+                openProgram(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
+            } else if words.first == "desktop" {
+                onShowDesktop?()
+            } else if words.first == "programs" {
+                refreshPrograms()
             } else if words.first == "list" {
                 listPrograms()
             } else if words.first == "dump" {
+                for window in NSApp.windows {
+                    log("Apps: window on the Mac: \(type(of: window)) “\(window.title)” \(window.frame) visible \(window.isVisible)")
+                }
                 sessions.forEach { $0.dumpWindows() }
             } else {
                 sessions.last?.script(line.split(separator: " ").map(String.init))

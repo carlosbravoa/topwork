@@ -66,8 +66,53 @@ def installed_programs():
                 continue
             # Field codes such as %U stand for files the menu would pass; none here.
             command = " ".join(word for word in entry["Exec"].split() if "%" not in word)
-            programs[entry["Name"]] = command
+            programs[entry["Name"]] = (command, entry.get("Icon", ""))
     return programs
+
+
+ICON_THEMES = ("Yaru", "hicolor", "Adwaita", "gnome", "Humanity")
+ICON_SIZES = ("256x256", "512x512", "scalable", "128x128", "96x96", "64x64", "48x48")
+
+
+def icon_file(name):
+    """The file of a desktop entry's icon: a path as given, or the largest one the themes have."""
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
+    if not name or "/" in name or name.startswith("."):
+        return None
+    for root in ("/usr/share/icons", "/var/lib/snapd/desktop/icons", os.path.expanduser("~/.local/share/icons")):
+        for theme in ICON_THEMES:
+            for size in ICON_SIZES:
+                for layout in [
+                    form for kind in ("apps", "categories", "devices", "places", "status")
+                    for form in (f"{theme}/{size}/{kind}", f"{theme}/{size}@2x/{kind}", f"{theme}/{kind}/{size}")
+                ]:
+                    for extension in ("png", "svg"):
+                        path = f"{root}/{layout}/{name}.{extension}"
+                        if os.path.isfile(path):
+                            return path
+    for extension in ("png", "svg", "xpm"):
+        path = f"/usr/share/pixmaps/{name}.{extension}"
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def icon_png(name, size=256):
+    """The icon as PNG bytes, or nothing. GdkPixbuf reads SVG too and needs no display."""
+    path = icon_file(name)
+    if not path:
+        return b""
+    try:
+        import gi
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_size(path, size, size)
+        ok, data = pixbuf.save_to_bufferv("png", [], [])
+        return bytes(data) if ok else b""
+    except Exception as error:  # a broken icon must not stop the list
+        print(f"icon {name}: {error}", flush=True)
+        return b""
 
 
 def runs_a_snap(command):
@@ -92,8 +137,14 @@ def serve(connection, number):
     try:
         request = read_line(connection)
         if request == "list":
-            lines = [f"{name}\t{command}\n" for name, command in sorted(installed_programs().items())]
+            lines = [
+                f"{name}\t{command}\t{icon}\n"
+                for name, (command, icon) in sorted(installed_programs().items())
+            ]
             connection.sendall("".join(lines).encode())
+            return
+        if request.startswith("icon "):
+            connection.sendall(icon_png(request[5:].strip()))
             return
         words = request.split(" ", 2)
         if len(words) != 3 or words[0] not in ("run", "rungpu") or words[1] not in ("1", "2", "3"):

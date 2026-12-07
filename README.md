@@ -255,8 +255,12 @@ The frames no longer leave the GPU on the Mac either (NOTES.md, "Frames stay on 
 GPU"). That change is in the desktop's display too, where it halves the app's processor
 use at 60 frames a second, and it also needs a look on a real screen.
 
-**Next for the spike:** a person in front of the screen; drag and drop; icons and the Dock; a guest session
-without GNOME; then step 0 and the decision on one app or two.
+**Decided:** one app. The programs are a second way to use a virtual machine, next to its desktop.
+The manager lists a machine's programs with their icons, a click opens one (starting the machine without
+its desktop window if needed), and each can get a small launcher app in `~/Applications/Topwork`.
+
+**Next:** a person in front of the screen; files from the Finder opened with a Linux program; notifications
+and sound; a Dock icon per running program; drag and drop; a guest session without GNOME; then step 0.
 
 **Questions the spike has to answer:**
 

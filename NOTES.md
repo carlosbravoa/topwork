@@ -1016,6 +1016,50 @@ memory for every frame. That is gone too, see "Frames stay on the GPU" below: wi
 text test costs the host 11% instead of 37%. (The glmark2 test stays near 40%, because the
 program draws 1500 frames a second whatever is shown; that is the cost of its drawing.)
 
+### Programs in the manager, and launcher apps
+
+Decided (2026-12-07): this is part of Topwork, one product with two ways to use a virtual
+machine, the desktop in a window or its programs in Mac windows.
+
+- **The list.** The guest's runner answers `list` with name, command and icon name of
+  every desktop entry, and `icon <name>` with the icon as a 256-pixel PNG (found in the
+  icon themes by hand and read with GdkPixbuf, which needs no display and reads SVG). The
+  VM's process fetches both when the machine starts and keeps them in the instance
+  directory under `apps/` (`programs.tsv` and one PNG per program). Icons are fetched one
+  at a time: asked for all at once, half were lost to the runner's listen queue.
+- **The manager** shows a Programs section for machines with GPU acceleration: a grid of
+  icons read from that folder, so it is there while the machine is stopped too. A click
+  opens the program.
+- **A stopped machine starts for the program.** `Topwork --apps <vm> open <command>` (and
+  the manager's click) writes the request and starts the machine with `--programs`: the
+  desktop's window is not shown, the request is taken when the process is up, and it
+  tries the guest's runner every 2 s for up to 3 minutes. Measured on check2604: the
+  calculator's window 6 s after the launch of a stopped machine. The machine then stays
+  up after the last program's window closes; it is stopped from the manager or by
+  quitting it. The manager's Show Window and a click on the Dock icon bring the desktop.
+- **Launcher apps.** "Add to Applications" (context menu) and "Add All to Applications"
+  write a small app per program into `~/Applications/Topwork`, named
+  "Calculator (check2604)": an `Info.plist`, a shell script that calls
+  `Topwork --apps <vm> open <command>` (it looks for Topwork where it was, then in
+  `/Applications`), and the program's icon set with `NSWorkspace.setIcon`. Unsigned, which
+  macOS accepts for an app made on the same Mac. Spotlight and Launchpad find them, and
+  they can be kept in the Dock. `--apps <vm> launchers` does the same from a terminal.
+- **Limit: the Dock.** The launcher only passes the request on (`LSUIElement`); the
+  windows belong to the machine's process, so while a program runs the Dock shows the
+  machine's icon, not the program's. A Dock icon per running program needs one Mac
+  process per program that holds its windows, with the frames (IOSurfaces) handed over
+  from the machine's process; that is a change of the structure and is left for later.
+- **Checked** on check2604 with the screen locked: list and icons (25 programs, 25
+  icons), a launcher opened with `open`, the machine started without its desktop window
+  (AppKit's own list of windows: desktop not visible, Calculator visible, gone after
+  close). **Not checked:** the manager's Programs section itself (nobody clicked it), the
+  launchers in Spotlight and the Dock, the icons' look. While the screen was locked the
+  window server listed windows at 0.9 of their size and kept a closed one listed, which
+  looks like its open and close animations standing still; worth one look that a closed
+  window really goes away.
+- Not done yet from the same roadmap item: opening a file from the Finder with a Linux
+  program, notifications, and sound from programs without a desktop session.
+
 ## Frames stay on the GPU
 
 Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into

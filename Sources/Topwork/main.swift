@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// True once macOS was told that the quit goes on when the guest has stopped.
     private var quitPending = false
     private var ownsPIDFile = false
+    private var programsOnly = CommandLine.arguments.contains("--programs")
     /// Keeps App Nap away: a VM has to keep its timing when the window is hidden or the
     /// screen is locked.
     private let activity = ProcessInfo.processInfo.beginActivity(
@@ -38,8 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 NSApp.terminate(nil)
             }
         }
-        vmWindow.show()
-        NSApp.activate(ignoringOtherApps: true)
+        // `--programs`: started to show Linux programs, not the desktop. The desktop's
+        // window stays away until it is asked for (the manager's Show Window, the Dock).
+        if !programsOnly {
+            vmWindow.show()
+            NSApp.activate(ignoringOtherApps: true)
+        }
         handleTerminationSignals()
 
         guard VZVirtualMachine.isSupported else {
@@ -127,7 +132,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             copy: { gpu.copyResource($0, crop: $1, into: $2, completion: $3) })
                     }
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
+                    apps.onShowDesktop = { [weak self] in
+                        self?.programsOnly = false
+                        self?.vmWindow.show()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                     apps.watchRequests()
+                    // Keeps the manager's list of this machine's programs current.
+                    apps.refreshPrograms(patience: 180)
                     self.linuxApps = apps
                     let sender = FileSender(instance: instance, vm: vm)
                     sender.watchRequests()
@@ -179,7 +191,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         return .terminateLater
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Without the desktop's window the machine keeps running for its programs' windows,
+    /// also between two of them; it is stopped from the manager or by quitting.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !programsOnly }
+
+    /// A click on the Dock icon, or the manager's Show Window, with no window on screen:
+    /// the desktop's window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows {
+            log("Reopened with no window on screen: showing the desktop")
+            programsOnly = false
+            vmWindow.show()
+        }
+        return true
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         portForwarder?.stop()
@@ -413,10 +438,23 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     do {
         let instance = try Instance.load(name: CommandLine.arguments[2])
+        if CommandLine.arguments[3] == "launchers" {
+            // What the manager's "Add All to Applications" does.
+            for program in ProgramStore.load(instance) {
+                print(try ProgramStore.makeLauncher(program, instance).path)
+            }
+            exit(0)
+        }
         let list = LinuxApps.listURL(instance)
         try? FileManager.default.removeItem(at: list)
         try CommandLine.arguments.dropFirst(3).joined(separator: " ").write(
             to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
+        if CommandLine.arguments[3] == "open", InstanceStore.runningPID(instance.name) == nil {
+            // The machine is stopped: start it for its programs. It takes the request when it is up.
+            try InstanceStore.growDiskIfNeeded(instance)
+            try VMLauncher.start(instance.name, programsOnly: true)
+            RunLoop.main.run(until: Date().addingTimeInterval(3))
+        }
         if CommandLine.arguments[3] == "list" {
             // The answer comes back through a file, written by the VM's process.
             for _ in 0..<50 {

@@ -160,6 +160,43 @@ def runs_a_snap(command):
     return start.startswith(b"#!") and b"/snap/bin/" in start
 
 
+SNAP_SHIMS = os.path.join(RUNTIME, "topwork-apps-snapbin")
+
+
+def snap_shims():
+    """A folder to put first in PATH: every snap command, wrapped to use the user's own bus.
+
+    A snap asks systemd, over the session bus, for a scope to run in, and refuses to start
+    without ("cannot track application process"). Programs here have a private session bus,
+    which has no systemd on it; so a snap typed in a terminal, or started by another
+    program, would fail. The wrappers send just the snap to the user's bus. Made again for
+    every program, so a snap installed a minute ago is there.
+    """
+    bus = os.path.join(RUNTIME, "bus")
+    if not os.path.exists(bus) or not os.path.isdir("/snap/bin"):
+        return None
+    os.makedirs(SNAP_SHIMS, exist_ok=True)
+    wanted = {"snap": "/usr/bin/snap"}
+    for name in os.listdir("/snap/bin"):
+        wanted[name] = os.path.join("/snap/bin", name)
+    for name in os.listdir(SNAP_SHIMS):
+        if name not in wanted:
+            os.unlink(os.path.join(SNAP_SHIMS, name))
+    for name, target in wanted.items():
+        path = os.path.join(SNAP_SHIMS, name)
+        text = f"#!/bin/sh\nDBUS_SESSION_BUS_ADDRESS=unix:path={bus} exec {shlex.quote(target)} \"$@\"\n"
+        try:
+            with open(path) as file:
+                if file.read() == text:
+                    continue
+        except OSError:
+            pass
+        with open(path, "w") as file:
+            file.write(text)
+        os.chmod(path, 0o755)
+    return SNAP_SHIMS
+
+
 def take_file(connection, request):
     """`put <size> <name>` and then the bytes: saved under ~/Topwork. Answers with the path."""
     try:
@@ -277,6 +314,9 @@ def serve(connection, number):
             # service the bus starts, which must find the compositor (so the bus is given
             # its socket's name) and must outlive the messenger (so the bus lives as long
             # as the compositor does).
+            shims = snap_shims()
+            if shims:
+                environment["PATH"] = shims + ":" + environment.get("PATH", "/usr/bin:/bin")
             bus_environment = dict(
                 environment, WAYLAND_DISPLAY=socket_name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
             bus_environment.pop("DISPLAY", None)

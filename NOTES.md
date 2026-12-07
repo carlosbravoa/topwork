@@ -1121,6 +1121,15 @@ smoothly, Firefox too. What was wrong, and the cause of each:
   session sets: `XDG_CURRENT_DESKTOP=ubuntu:GNOME`, `XDG_SESSION_DESKTOP`,
   `DESKTOP_SESSION`, `GNOME_SHELL_SESSION_MODE`, `XDG_DATA_DIRS` (with
   `/usr/share/ubuntu`), `XDG_CONFIG_DIRS`, `XDG_MENU_PREFIX`.
+- **A snap typed in the terminal failed** ("cannot track application process"). A snap
+  asks systemd for a scope over the session bus; the program's private bus has no
+  systemd on it. The runner puts a folder first in `PATH`
+  (`$XDG_RUNTIME_DIR/topwork-apps-snapbin`) with a wrapper for `snap` and for every name
+  in `/snap/bin` that sets `DBUS_SESSION_BUS_ADDRESS` to the user's bus for that command
+  only. Checked: `sh -c firefox` in a private-bus session opens Firefox. A script that
+  calls `/snap/bin/…` by its full path goes past the wrappers. A program started from
+  the terminal is a window of the terminal's session: it shows under the terminal's Dock
+  icon and ends with it.
 - **A session that never ended.** With the bus change, helpers the bus starts (portals,
   accessibility) connect to the compositor and keep it alive after the program's last
   window closed. The Mac side now ends a session 10 s after its last window closed.

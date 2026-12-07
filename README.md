@@ -11,6 +11,12 @@ It shows a machine in two ways, and a running machine switches between them at a
 
 No RDP, VNC or X11 forwarding in either. On macOS 27 both draw with the Mac's GPU.
 
+![Linux programs as Mac windows: Ptyxis with fastfetch, GNOME Text Editor and Files next to the Mac's About window, with their icons in the Dock](Docs/programs.png)
+
+*Linux programs of an Ubuntu 26.04 VM as Mac windows on a MacBook Air: the terminal
+(Ptyxis) with fastfetch, Text Editor and Files, beside the Mac's own About window. Each has
+its icon in the Dock, at the right, marked with Topwork's penguin. A screenshot of the Mac.*
+
 ![Ubuntu 26.04 desktop in the app: a terminal with fastfetch, glxinfo and vulkaninfo, and vkcube running](Docs/screenshot.png)
 
 *The guest display of an Ubuntu 26.04 VM created with the Vulkan option, at 2560x1600, saved

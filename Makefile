@@ -22,7 +22,7 @@ endif
 # The commit the app is built from, shown in its About panel next to the version.
 BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD 2>/dev/null || echo +)
 
-.PHONY: build open run dist ip ssh clean
+.PHONY: build open run dist notarize ip ssh clean
 
 VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
 
@@ -84,7 +84,20 @@ dist: build
 	hdiutil create -quiet -volname "Topwork" -srcfolder build/dist \
 		-ov -format UDZO build/$(APP_NAME).dmg
 	rm -rf build/dist
+ifneq ($(SIGN_ID),-)
+	codesign --force --sign "$(SIGN_ID)" --timestamp build/$(APP_NAME).dmg
+endif
 	@echo "Created build/$(APP_NAME).dmg"
+
+# Sends the disk image to Apple, waits for the answer and attaches the ticket to the image,
+# so that macOS opens a downloaded copy without the "Open Anyway" step. Needs a Developer ID
+# signature and credentials stored once with:
+#   xcrun notarytool store-credentials topwork --apple-id <Apple ID> --team-id <team>
+NOTARY_PROFILE ?= topwork
+notarize: dist
+	xcrun notarytool submit build/$(APP_NAME).dmg --keychain-profile $(NOTARY_PROFILE) --wait
+	xcrun stapler staple build/$(APP_NAME).dmg
+	spctl -a -t open --context context:primary-signature -v build/$(APP_NAME).dmg
 
 ip:
 	@scripts/guest-ip.sh $(INSTANCE)

@@ -329,6 +329,16 @@ final class LinuxAppSession: NSObject {
             guard p.count >= 4, let surface = surfaces[p.u32(0)], let event = NSApp.currentEvent
             else { return }
             surface.window.performDrag(with: event)
+        case "E":
+            // The number of Wayland clients changed. One fewer while no window is left
+            // means the program has gone; what remains are helpers the bus started.
+            guard p.count >= 4 else { return }
+            let count = Int(p.u32(0))
+            if count < clients {
+                clientLeft = Date()
+                endIfLeftWithoutWindows()
+            }
+            clients = count
         case "L":
             log("Apps: wdcomp: \(String(decoding: p, as: UTF8.self))")
         default:
@@ -375,14 +385,22 @@ final class LinuxAppSession: NSObject {
     /// compositor and so keep it alive. A moment is left for a next window to appear:
     /// programs close one window and open another (a wizard, a splash screen).
     private func endIfLeftWithoutWindows() {
-        guard surfaces.isEmpty else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+        // Not before its first window: helpers come and go while a program starts.
+        guard surfaces.isEmpty, !isOver, onFirstWindow == nil else { return }
+        // The program's own process has just left the compositor: it is over, at once.
+        // Otherwise it may only be between two windows, and gets a moment.
+        let left = Date().timeIntervalSince(clientLeft) < 3
+        DispatchQueue.main.asyncAfter(deadline: .now() + (left ? 0.3 : 10)) { [weak self] in
             guard let self, self.surfaces.isEmpty, !self.isOver else { return }
             log("Apps: no window left; ending the program's session")
             // The reader sees the end of the connection and finishes the session.
             shutdown(self.descriptor, SHUT_RDWR)
         }
     }
+
+    /// How many Wayland clients the compositor has, and when one last left.
+    private var clients = 0
+    private var clientLeft = Date.distantPast
 
     private var isOver = false
 
@@ -1126,7 +1144,12 @@ final class LinuxApps {
         let directory = requestsURL(instance)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let name = String(format: "%.6f-%d-%@", Date().timeIntervalSince1970, getpid(), UUID().uuidString)
-        try request.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        // Written under a hidden name and then renamed. The system's own atomic write puts
+        // its temporary file in the same folder under a visible name, and the reader took
+        // that one and then the final one: every request twice.
+        let hidden = directory.appendingPathComponent("." + name)
+        try request.write(to: hidden, atomically: false, encoding: .utf8)
+        try FileManager.default.moveItem(at: hidden, to: directory.appendingPathComponent(name))
     }
 
     private var requestsWatcher: DispatchSourceFileSystemObject?

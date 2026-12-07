@@ -1181,6 +1181,20 @@ How it works:
   PNG entries `ic08` and `ic09`), drawn at 82 % of its square so it sits beside Mac icons,
   and the launcher sets the same picture on itself when it runs.
 
+Two things found when the user tried it:
+
+- **The icon stayed for about 10 s after the program closed.** That was the wait before
+  a session without windows is ended. wdcomp reports the number of Wayland clients
+  (`E`); when it drops while no window is left, the program's own process has gone and
+  the session ends 0.3 s later. The 10 s remain for a program that closed its window but
+  is still connected. Measured: 0.3 to 0.4 s for Calculator, Terminal, Text Editor,
+  Characters.
+- **Most programs opened twice.** `String.write(atomically: true)` puts its temporary
+  file in the same folder under a visible name; the reader of `apps-requests/` took that
+  file and then the renamed one. Requests are now written under a name that starts with
+  a dot, which the reader skips, and renamed. (The second session also kept the Dock
+  icon alive after the first had closed.)
+
 The launcher's icon carries a badge in the lower right corner: the penguin of Topwork's
 own icon on a disc in the icon's colours (`ProgramStore.drawBadge`, the same measures as
 `scripts/make-icon.swift`), so a program of a virtual machine is told apart from a Mac

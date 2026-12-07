@@ -98,7 +98,11 @@ final class Launcher: NSObject, NSApplicationDelegate {
         let directory = instanceDirectory.appendingPathComponent("apps-requests", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let name = String(format: "%.6f-%d-%@", Date().timeIntervalSince1970, getpid(), UUID().uuidString)
-        try? request.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        // Under a hidden name first, then renamed: the reader must never see half of it, nor
+        // the temporary file of an atomic write (it would take the request twice).
+        let hidden = directory.appendingPathComponent("." + name)
+        guard (try? request.write(to: hidden, atomically: false, encoding: .utf8)) != nil else { return }
+        try? FileManager.default.moveItem(at: hidden, to: directory.appendingPathComponent(name))
     }
 
     /// Chosen in the Dock or the application switcher: the program's windows come forward.

@@ -60,6 +60,12 @@ uint32_t vg_take_context_fences(struct vg_context_fence *out, uint32_t capacity)
 
 /// Reads a 2D resource as BGRA, top row first. `out` must hold width * height * 4 bytes.
 int vg_read_resource(uint32_t handle, uint32_t width, uint32_t height, void *out);
+
+/// Copies a rectangle of a resource's picture into an IOSurface (an `IOSurfaceRef`, BGRA),
+/// on the GPU, top row first. The rectangle is in the picture's own coordinates, origin at
+/// the top left, and has the surface's size. Returns 0 on success.
+int vg_copy_resource_to_surface(
+    uint32_t handle, void *surface, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 /// Returns the pixels of a cursor resource (to be freed by the caller), or NULL.
 void *vg_cursor(uint32_t handle, uint32_t *width, uint32_t *height);
 

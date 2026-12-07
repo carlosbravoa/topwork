@@ -1,6 +1,8 @@
 #define GL_SILENCE_DEPRECATION
 #include "cvirgl.h"
 
+#include <IOSurface/IOSurface.h>
+#include <OpenGL/CGLIOSurface.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 #include <stdio.h>
@@ -303,6 +305,68 @@ int vg_read_resource(uint32_t handle, uint32_t width, uint32_t height, void *out
     }
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+
+    // Hands the thread back to a context virglrenderer knows about.
+    virgl_renderer_force_ctx_0();
+    return result;
+}
+
+int vg_copy_resource_to_surface(
+    uint32_t handle, void *surface, uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+{
+    struct virgl_renderer_resource_info info;
+    if (virgl_renderer_resource_get_info(handle, &info) != 0) return -1;
+    if (info.tex_id == 0 || x + width > info.width || y + height > info.height) return -2;
+    IOSurfaceRef target = surface;
+    if (IOSurfaceGetWidth(target) != width || IOSurfaceGetHeight(target) != height) return -4;
+
+    if (CGLGetCurrentContext()) glFlush();
+    CGLSetCurrentContext(root_context);
+
+    static GLuint framebuffers[2];
+    if (!framebuffers[0]) glGenFramebuffers(2, framebuffers);
+    // The IOSurface as a texture of this context: what is drawn into it is the surface.
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_RECTANGLE, texture);
+    int result = 0;
+    if (CGLTexImageIOSurface2D(root_context, GL_TEXTURE_RECTANGLE, GL_RGBA, (GLsizei)width,
+            (GLsizei)height, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, target, 0) != kCGLNoError) {
+        result = -5;
+    }
+    if (result == 0) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[0]);
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, info.tex_id, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+        glFramebufferTexture2D(
+            GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, texture, 0);
+        if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            && glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+            glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            // Row 0 of the IOSurface is the picture's top row. Which row of the texture that
+            // is depends on the resource: see the note in vg_read_resource.
+            if (info.flags & 1) {
+                GLint bottom = (GLint)(info.height - y - height);
+                glBlitFramebuffer((GLint)x, bottom, (GLint)(x + width), bottom + (GLint)height,
+                    0, (GLint)height, (GLint)width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            } else {
+                glBlitFramebuffer((GLint)x, (GLint)y, (GLint)(x + width), (GLint)(y + height),
+                    0, 0, (GLint)width, (GLint)height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            }
+            // Core Animation reads the surface from another context: the copy must be on
+            // its way to the GPU before the surface is handed over.
+            glFlush();
+        } else {
+            result = -3;
+        }
+        glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_RECTANGLE, 0, 0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    }
+    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
+    glDeleteTextures(1, &texture);
 
     // Hands the thread back to a context virglrenderer knows about.
     virgl_renderer_force_ctx_0();

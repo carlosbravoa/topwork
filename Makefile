@@ -17,7 +17,11 @@ endif
 ifeq ($(SIGN_ID),-)
 SIGN     := codesign --force --sign - --timestamp=none
 else
-SIGN     := codesign --force --sign "$(SIGN_ID)" --options runtime --timestamp
+# A timestamp from Apple's server only for what is given out: the server does not always
+# answer, and a build left half signed is killed when it starts.
+TIMESTAMP = --timestamp=none
+dist notarize: TIMESTAMP = --timestamp
+SIGN      = codesign --force --sign "$(SIGN_ID)" --options runtime $(TIMESTAMP)
 endif
 # The commit the app is built from, shown in its About panel next to the version.
 BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD 2>/dev/null || echo +)

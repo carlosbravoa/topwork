@@ -1,5 +1,7 @@
 import AppKit
 import Compression
+import CoreVideo
+import IOSurface
 import Virtualization
 
 /// Spike, not a feature yet: a Linux program shown in Mac windows, with no Linux desktop.
@@ -12,7 +14,15 @@ import Virtualization
 /// fixed binary fields.
 final class LinuxAppSession: NSObject {
     static let guestPort: UInt32 = 5003
-    typealias ResourceReader = (_ resource: UInt32, _ alpha: Bool, _ completion: @escaping (CGImage?) -> Void) -> Void
+    /// How this class reaches the app's GPU device.
+    struct ResourceReader {
+        /// The whole picture of a guest resource, read back into memory.
+        let read: (_ resource: UInt32, _ alpha: Bool, _ completion: @escaping (CGImage?) -> Void) -> Void
+        /// A rectangle of a guest resource copied into an IOSurface, on the GPU.
+        let copy: (_ resource: UInt32, _ crop: CGRect, _ surface: IOSurface, _ completion: @escaping (Bool) -> Void) -> Void
+    }
+    /// `TOPWORK_APPS_READBACK=1` goes back to reading each frame into memory, to compare.
+    private static let readsBack = ProcessInfo.processInfo.environment["TOPWORK_APPS_READBACK"] != nil
 
     private let instance: Instance
     private let connection: VZVirtioSocketConnection
@@ -232,7 +242,35 @@ final class LinuxAppSession: NSObject {
             if ProcessInfo.processInfo.environment["TOPWORK_APPS_DEBUG"] != nil {
                 log("Apps: window \(id) is resource \(p.u32(4)), \(crop) of \(p.u32(24))x\(p.u32(28)), scale \(scale)")
             }
-            readResource(p.u32(4), p[33] != 0) { [weak self] image in
+            let picture = surfaces[id]?.picture
+                ?? subsurfaceWindow[id].flatMap { surfaces[$0]?.subsurfaces[id]?.picture }
+            if !Self.readsBack, let picture,
+                let target = picture.nextSurface(width: Int(crop.width), height: Int(crop.height))
+            {
+                // The picture stays on the GPU: copied there into a surface the window shows.
+                readResource.copy(p.u32(4), crop, target) { [weak self] copied in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if copied {
+                            picture.scale = scale
+                            picture.set(surface: target)
+                            if let surface = self.surfaces[id] {
+                                surface.pictureChanged()
+                            } else if let window = self.subsurfaceWindow[id],
+                                let surface = self.surfaces[window], let sub = surface.subsurfaces[id]
+                            {
+                                surface.shown(subsurface: sub)
+                            }
+                            self.counted(pixels: Int(crop.width * crop.height))
+                        } else {
+                            log("Apps: could not copy the GPU resource of window \(id)")
+                        }
+                        self.acknowledge(id)
+                    }
+                }
+                return
+            }
+            readResource.read(p.u32(4), p[33] != 0) { [weak self] image in
                 let cropped = image?.cropping(to: crop)
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -455,7 +493,38 @@ final class SurfacePicture {
     private(set) var width = 0
     private(set) var height = 0
     private var gpuImage: CGImage?
+    /// The picture as a surface on the GPU, when it came that way, and the few surfaces
+    /// taken in turn: the one on screen must not be drawn into.
+    private var gpuSurface: IOSurface?
+    private var pool: [IOSurface] = []
+    private var poolNext = 0
     var scale = 1
+
+    /// What a layer shows.
+    var contents: Any? { gpuSurface ?? image() }
+
+    func nextSurface(width: Int, height: Int) -> IOSurface? {
+        guard width > 0, height > 0 else { return nil }
+        if pool.first?.width != width || pool.first?.height != height {
+            pool = (0..<3).compactMap { _ in
+                IOSurface(properties: [
+                    .width: width, .height: height, .bytesPerElement: 4,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])
+            }
+            poolNext = 0
+        }
+        guard !pool.isEmpty else { return nil }
+        poolNext = (poolNext + 1) % pool.count
+        return pool[poolNext]
+    }
+
+    func set(surface: IOSurface) {
+        gpuSurface = surface
+        gpuImage = nil
+        width = surface.width
+        height = surface.height
+    }
 
     var pointSize: NSSize { NSSize(width: width / scale, height: height / scale) }
 
@@ -466,11 +535,12 @@ final class SurfacePicture {
         guard fullWidth > 0, fullHeight > 0, rectangle.count >= width * height * 4,
             x + width <= fullWidth, y + height <= fullHeight
         else { return false }
-        if fullWidth != self.width || fullHeight != self.height || gpuImage != nil {
+        if fullWidth != self.width || fullHeight != self.height || gpuImage != nil || gpuSurface != nil {
             pixels = Data(count: fullWidth * fullHeight * 4)
             self.width = fullWidth
             self.height = fullHeight
             gpuImage = nil
+            gpuSurface = nil
         }
         pixels.withUnsafeMutableBytes { target in
             rectangle.withUnsafeBytes { source in
@@ -485,6 +555,7 @@ final class SurfacePicture {
     }
 
     func set(_ image: CGImage) {
+        gpuSurface = nil
         gpuImage = image
         width = image.width
         height = image.height
@@ -492,6 +563,20 @@ final class SurfacePicture {
 
     func image() -> CGImage? {
         if let gpuImage { return gpuImage }
+        if let gpuSurface {
+            // A copy in memory, for the test dumps only.
+            gpuSurface.lock(options: .readOnly, seed: nil)
+            defer { gpuSurface.unlock(options: .readOnly, seed: nil) }
+            let data = Data(bytes: gpuSurface.baseAddress, count: gpuSurface.bytesPerRow * height)
+            guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+            return CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: gpuSurface.bytesPerRow, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGBitmapInfo(
+                    rawValue: CGBitmapInfo.byteOrder32Little.rawValue
+                        | CGImageAlphaInfo.premultipliedFirst.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
         guard width > 0, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
         return CGImage(
             width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -601,8 +686,11 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         show()
     }
 
+    /// The picture was replaced from outside (a GPU surface).
+    func pictureChanged() { show() }
+
     private func show() {
-        view.contentLayer.contents = picture.image()
+        view.contentLayer.contents = picture.contents
         let size = picture.pointSize
         if size != drawnSize {
             drawnSize = size
@@ -641,7 +729,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     func shown(subsurface sub: LinuxSubsurface) {
-        sub.layer.contents = sub.picture.image()
+        sub.layer.contents = sub.picture.contents
         view.arrange()
     }
 

@@ -119,7 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     if #available(macOS 27.0, *),
                         let gpu = self.customGPUObjects.first as? CustomGPU, gpu.accelerated
                     {
-                        reader = { gpu.readResource($0, alpha: $1, completion: $2) }
+                        reader = LinuxAppSession.ResourceReader(
+                            read: { gpu.readResource($0, alpha: $1, completion: $2) },
+                            copy: { gpu.copyResource($0, crop: $1, into: $2, completion: $3) })
                     }
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
                     apps.watchRequests()

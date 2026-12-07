@@ -26,6 +26,7 @@ let package = Package(
                 .linkedLibrary("virglrenderer"),
                 .linkedLibrary("epoxy"),
                 .linkedFramework("OpenGL"),
+                .linkedFramework("IOSurface"),
                 .linkedFramework("Metal"),
                 .linkedFramework("Foundation"),
             ]

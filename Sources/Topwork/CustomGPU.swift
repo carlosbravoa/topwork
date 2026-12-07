@@ -823,6 +823,22 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         }
     }
 
+    /// Spike (`--apps`): copies a rectangle of a guest resource into an IOSurface without
+    /// leaving the GPU. The completion runs on the device queue.
+    func copyResource(
+        _ id: UInt32, crop: CGRect, into surface: IOSurface, completion: @escaping (Bool) -> Void
+    ) {
+        queue.async {
+            var result: Int32 = -1
+            self.renderThread?.sync {
+                result = vg_copy_resource_to_surface(
+                    id, Unmanaged.passUnretained(surface).toOpaque(), UInt32(crop.minX),
+                    UInt32(crop.minY), UInt32(crop.width), UInt32(crop.height))
+            }
+            completion(result == 0)
+        }
+    }
+
     // MARK: Presentation
 
     private func present() {

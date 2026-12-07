@@ -880,6 +880,15 @@ system grown to 38 GB, guest agent, different machine ids. 24.04 was not run yet
 The disk size in the New sheet now starts at 20 GB, because a disk cannot be smaller than
 the base image.
 
+**Open: a power-off that the VM does not notice.** Seen on one fresh clone, about half a
+minute after its first boot, and probably on a second one: the app asked for a shutdown,
+the guest's journal shows a normal shutdown ending in "Reached target poweroff.target" and
+"Shutting down" 4 s later, but the VM kept running until the forced stop at 90 s, which
+then reported "Internal Virtualization error". Not reproduced on the next start of the same
+VM (4 s), after a reboot inside the guest (3 s), or on another fresh clone (under 30 s).
+The guest had already stopped its services by then, so the forced stop is unlikely to
+lose data, but the cause is not known.
+
 ## Files dropped on the window
 
 The VM window is registered for file drags and passes them to `FileSender`, which connects

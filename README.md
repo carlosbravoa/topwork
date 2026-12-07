@@ -286,6 +286,12 @@ work above goes into the engine and the guest agent, so both front ends get it.
 ### Smaller gaps
 
 - Port forwarding carries TCP only, not UDP.
+- Now and then a VM does not stop when Ubuntu powers off, and the app stops it by force
+  after 90 seconds. Seen on fresh virtual machines shortly after their first boot; cause
+  not known (see "Desktop base image" in NOTES.md).
+- The desktop base image is never refreshed, so a virtual machine made from an old one has
+  more updates to install. There is no button to rebuild it; deleting it from
+  `~/Library/Caches/Topwork` does that.
 - The manager's buttons for adding and removing a forwarded port were not clicked by hand;
   forwarding was tested through the config file and `--forward`.
 - VMs created with 0.1.0 keep their old guest agent until it is updated by hand (see "Port

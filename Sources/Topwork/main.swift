@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let instanceName: String
     private var portForwarder: PortForwarder?
     private var fileSender: FileSender?
+    private var linuxApps: LinuxApps?
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
@@ -113,6 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let forwarder = PortForwarder(instance: instance, vm: vm)
                     forwarder.start()
                     self.portForwarder = forwarder
+                    let apps = LinuxApps(instance: instance, vm: vm)
+                    apps.watchRequests()
+                    self.linuxApps = apps
                     let sender = FileSender(instance: instance, vm: vm)
                     sender.watchRequests()
                     self.fileSender = sender
@@ -364,6 +368,20 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
         }
         try paths.joined(separator: "\n").write(
             to: FileSender.requestURL(instance), atomically: true, encoding: .utf8)
+        exit(0)
+    } catch {
+        log("Error: \(error.localizedDescription)")
+        exit(1)
+    }
+}
+
+// Spike: `--apps <name> run <scale> <command>` shows a Linux program of a running virtual
+// machine in Mac windows. `dump`, `click`, `key`, `resize` and `close` are for tests.
+if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
+    do {
+        let instance = try Instance.load(name: CommandLine.arguments[2])
+        try CommandLine.arguments.dropFirst(3).joined(separator: " ").write(
+            to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
         exit(0)
     } catch {
         log("Error: \(error.localizedDescription)")

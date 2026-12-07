@@ -869,6 +869,59 @@ same items a second time (they get " (2)"), a path that does not exist (reported
 Not tested: a real drop with the mouse, because the Mac's screen was locked, and whether
 the notification appears.
 
+## Spike: Linux programs as Mac windows
+
+Step 1 of the desktop-less exploration (see the README's roadmap). Nothing here is a
+feature; it is in the build behind `--apps` so that it can be tried.
+
+**How it is put together.** In the guest, `spike/apps/wdrun.py` listens on vsock port 5003
+as the logged-in user. The host sends `run <scale> <command>`; the script starts
+Finestra's compositor as `dbus-run-session -- wdcomp --ipc --scale N -- <command>` and
+hands it the vsock connection as fd 3, wdcomp's frame channel. From there the Mac and
+wdcomp talk directly, with no process in between. On the Mac, `AppWindows.swift` reads
+wdcomp's messages and keeps one `NSWindow` per Linux window: `W` makes a window, `U` a
+borderless child window for a pop-up, `F` lands a rectangle of RGBA pixels (unpacked with
+the Compression framework: zlib's 2-byte header is skipped, the rest is raw deflate), `T`
+sets the title, `X` closes. Back go pointer, key (Mac key codes mapped to evdev), focus,
+size (`C`) and close (`K`) messages, and an `A` for every frame. wdcomp is unchanged.
+
+**To try it** (the VM must be running and someone logged in to Ubuntu):
+
+    # in Ubuntu, once: build wdcomp and start the launcher
+    sudo apt install libwayland-dev libxkbcommon-dev libxcb1-dev zlib1g-dev make gcc pkg-config
+    git clone https://github.com/carlosbravoa/finestra ~/wd && make -C ~/wd/compositor
+    python3 wdrun.py        # from spike/apps/ of this repository
+    # on the Mac
+    Topwork.app/Contents/MacOS/Topwork --apps <vm> run 2 gnome-calculator
+
+**What was seen** (Ubuntu 26.04, `check2604`, with the Mac's screen locked, so through
+`--apps <vm> dump`, which writes each window's picture to `app-<id>.png`, and scripted
+input):
+
+- gnome-calculator arrives as one window, 800 by 616 points at scale 2, sharp, with the
+  right colours and its own GTK title bar. 785 frames in the session.
+- Clicks on 7, ×, 6, = give 42. Keys reach it (`=`, `1`, Return).
+- Clicking "Basic" opens its menu as a second surface, a pop-up at 284,40 of the window,
+  with the right picture.
+- Resizing the Mac window to 600 points wide makes the program draw 1200 pixels wide. The
+  height did not follow the request (700 asked, 616 kept); not looked into.
+- Closing asks the program, it quits, the compositor ends and the Mac windows go away.
+
+**Not seen yet.** The windows on a real screen: where pop-ups land, moving a window by the
+program's title bar (`V` is wired to `performDrag`), the cursor shape, scrolling, typing
+with modifiers, focus between several windows. Several programs at once. Anything through
+Xwayland. Speed: every frame is copied and packed on the CPU, and wdcomp tells programs
+to draw without the GPU; step 2 of the spike is about exactly that.
+
+**First answers to the roadmap's questions.**
+
+- Title bars: GNOME programs bring their own. The Mac window has a transparent, empty
+  title bar and hidden buttons, so it keeps the Mac's shadow, corners and resize edges
+  while the program's bar shows. Programs that expect a title bar from the desktop are
+  not handled yet.
+- Session: `dbus-run-session` was enough for the calculator, beside a running GNOME
+  session. What a guest without GNOME needs is still open.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

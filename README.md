@@ -219,9 +219,12 @@ work above goes into the engine and the guest agent, so both front ends get it.
 
 **The spike, in steps:**
 
-0. Split the engine into its own library target, with no change in behaviour.
+0. Split the engine into its own library target, with no change in behaviour. Not done
+   yet: step 1 was built inside the VM process, behind `--apps`, to get an answer sooner.
 1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
-   vsock, with pointer and keyboard. This tests the window and input model, not speed.
+   vsock, with pointer and keyboard. **Done**, see "Spike: Linux programs as Mac windows"
+   in NOTES.md and `spike/apps/`. It was checked from the window's picture and scripted
+   input, not yet by a person in front of the screen.
 2. Replace the pixels with the resource number, so a GPU program draws straight to the
    Mac window. This is the step that decides whether the approach is worth it.
 3. Menus and pop-ups as child windows, resizing from both sides, Retina scale.

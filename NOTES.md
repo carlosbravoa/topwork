@@ -1008,7 +1008,7 @@ finish before Core Animation shows the surface. `TOPWORK_READBACK=1` in the VM p
 environment brings the old path back, and `TOPWORK_APPS_READBACK=1` does so for the
 spike's windows.
 
-**What works** (all on `check2604`, Ubuntu 26.04):
+**What works** (on `check2604`, Ubuntu 26.04, unless said otherwise):
 
 - gnome-calculator, gnome-text-editor, Firefox (snap), weston-simple-egl, glmark2, on the
   GPU path; the first two also on the CPU path. Three programs at once, each with its own
@@ -1056,7 +1056,9 @@ frame.
   user's bus, with a GNOME session also running, the first start waits about 25 s for a
   portal that does not answer. What a guest with no GNOME session needs is still open.
 - The program draws without a seat, so the user must be in the `render` group.
-- Xwayland programs were not tried on the GPU path. 24.04 was not tried at all.
+- Xwayland programs were not tried on the GPU path. On 24.04 (`check2404`, kernel 6.8)
+  only the setup script, gnome-calculator and Firefox were run, on the GPU path; both
+  drew correctly.
 - The dmabuf code takes one-plane buffers only and trusts the client's size and format.
 - The wdcomp changes are a patch in this repository (`spike/apps/wdcomp-gpu.patch`);
   nothing was pushed to Finestra.
@@ -1066,8 +1068,8 @@ frame.
 
 **Answers so far to the roadmap's questions.**
 
-- Resource number for every buffer: yes on 26.04's stock kernel (7.0), for GTK 4,
-  Firefox and plain EGL programs. 24.04 not tried.
+- Resource number for every buffer: yes on the stock kernels of 26.04 (7.0) and 24.04
+  (6.8), for GTK 4, Firefox and, on 26.04, plain EGL programs.
 - Title bars: GNOME programs bring their own. The Mac window has a transparent, empty
   title bar and hidden buttons, so it keeps the Mac's shadow, corners and resize edges
   while the program's bar shows.

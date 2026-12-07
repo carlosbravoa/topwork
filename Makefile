@@ -7,7 +7,18 @@ CONFIG   ?= release
 INSTANCE ?= default
 EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
 MOLTENVK := /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib
+# Signed with a "Developer ID Application" certificate when the keychain has one, with the
+# hardened runtime and a timestamp, which notarization asks for. Otherwise ad hoc, which is
+# enough to run the app on the Mac that built it. `make SIGN_ID=-` forces ad hoc.
+SIGN_ID  ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application[^"]*\)".*/\1/p' | head -1)
+ifeq ($(strip $(SIGN_ID)),)
+SIGN_ID  := -
+endif
+ifeq ($(SIGN_ID),-)
 SIGN     := codesign --force --sign - --timestamp=none
+else
+SIGN     := codesign --force --sign "$(SIGN_ID)" --options runtime --timestamp
+endif
 # The commit the app is built from, shown in its About panel next to the version.
 BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD 2>/dev/null || echo +)
 

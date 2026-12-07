@@ -267,12 +267,11 @@ work above goes into the engine and the guest agent, so both front ends get it.
   later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
   or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
   proposed pocket.
-- **Launching without the macOS warning.** The app is signed ad hoc. Removing the "Open
-  Anyway" step needs a "Developer ID Application" certificate and notarization. The
-  developer account exists now and an "Apple Development" certificate is valid on the
-  development Mac (after Apple's G3 intermediate certificate was added to the keychain),
-  but that kind is for development, not for distribution, and the build does not use any
-  certificate yet.
+- **Launching without the macOS warning.** Half done. `make build` now signs with a
+  "Developer ID Application" certificate when the keychain has one, with the hardened
+  runtime, and the signed app runs VMs with OpenGL, Vulkan and the microphone. What is
+  left is notarization: until Apple has notarized the disk image, macOS still shows the
+  warning on other Macs. Without such a certificate the build is signed ad hoc as before.
 
 ### To explore later
 
@@ -322,7 +321,7 @@ Requirements:
 `qemu-img` is no longer needed.
 
 ```sh
-make build   # swift build, assemble build/Topwork.app, sign ad hoc
+make build   # swift build, assemble build/Topwork.app, sign (Developer ID if there is one, else ad hoc)
 make open    # build, then open the manager
 make run     # build, then run the default instance with logs in the terminal
 make dist    # build, then create build/Topwork.dmg

@@ -1131,6 +1131,52 @@ smoothly, Firefox too. What was wrong, and the cause of each:
   has the keyboard, and goes back when no program is left. One Dock icon per running
   program is still to do: it needs a Mac process per program that owns its windows.
 
+### A Dock icon per program
+
+Wanted: with several programs open, each has its own icon in the Dock. The Dock shows one
+icon per Mac process, and the windows are in the machine's process. Two ways:
+
+1. A Mac process per program that owns its windows. The frames are IOSurfaces made in
+   the machine's process; they would be handed over by Mach port, which needs a Mach
+   channel between two apps that launchd did not start (or the deprecated global
+   IOSurface lookup). A large change of the structure, not checkable without a screen.
+2. **Chosen:** the launcher app of the program stays running and is its Dock icon. The
+   windows stay in the machine's process, which has no Dock icon while it shows only
+   programs (activation policy `accessory`; `regular` again when the desktop's window is
+   asked for). Nothing changes on the path of the frames.
+
+How it works:
+
+- Every program is opened through a launcher. The manager makes one on the spot in
+  `<instance>/apps/launchers/<Program>.app` and opens it; those in
+  `~/Applications/Topwork` are the same thing kept by the user. Both have the same bundle
+  identifier, so the Mac treats them as one app.
+- The launcher (`Sources/TopworkLauncher`) is a regular app without windows. On start it
+  runs `Topwork --apps <vm> launch <its pid> <command> <file>…`. When it is clicked in the
+  Dock or chosen with Command-Tab it posts `raise <pid>`; when it is told to quit it posts
+  `quit <pid>` (the program's windows get a close request) and waits up to 8 s.
+- The machine's process keeps the launcher's pid with each program's session, brings
+  that program's windows forward on `raise`, and ends the launcher (SIGTERM) when the
+  last session of its program has ended, when a launch is given up, and when the machine
+  stops. A launcher also leaves by itself when the machine's process has gone.
+- Requests are now one file each in `<instance>/apps-requests/` (`LinuxApps.post`): the
+  single request file could lose one of two written at the same moment, which launchers
+  make likely. The old file is still read, for the test verbs.
+- The launcher's icon is a real icon file now (`icon.icns`, written by hand: a header and
+  PNG entries `ic08` and `ic09`), drawn at 82 % of its square so it sits beside Mac icons,
+  and the launcher sets the same picture on itself when it runs.
+
+What this does not give, compared with a process per program: the menu bar says
+"Topwork VM" while a Linux window is in front; Mission Control and Command-` treat all
+Linux windows as one app's; a click on a Linux window does not move its launcher to the
+front of the Command-Tab order.
+
+Checked on check2604 (screen locked, so nothing about focus): two programs opened as the
+manager does, two launchers running; quit sent to one launcher closed its program's
+window and the launcher left 10 s later; closing a program's window ended its launcher.
+Not checked: the icons in the Dock, raise by click (the request arrives; whether the
+windows come forward needs a screen), Command-Tab.
+
 ## Frames stay on the GPU
 
 Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into

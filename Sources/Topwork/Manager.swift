@@ -229,7 +229,7 @@ final class ManagerModel: ObservableObject {
         guard let pid = InstanceStore.runningPID(name) else { return }
         // A machine started for its programs has no desktop window yet; this asks for it.
         if let item = items.first(where: { $0.id == name }) {
-            try? "desktop".write(to: LinuxApps.requestURL(item.instance), atomically: true, encoding: .utf8)
+            try? LinuxApps.post("desktop", to: item.instance)
         }
         NSRunningApplication(processIdentifier: pid)?.activate()
     }

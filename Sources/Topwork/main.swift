@@ -41,7 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         // `--programs`: started to show Linux programs, not the desktop. The desktop's
         // window stays away until it is asked for (the manager's Show Window, the Dock).
-        if !programsOnly {
+        if programsOnly {
+            // No Dock icon of its own: each program's launcher app is in the Dock for it.
+            NSApp.setActivationPolicy(.accessory)
+        } else {
             vmWindow.show()
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -134,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
                     apps.onShowDesktop = { [weak self] in
                         self?.programsOnly = false
+                        NSApp.setActivationPolicy(.regular)
                         self?.vmWindow.show()
                         NSApp.activate(ignoringOtherApps: true)
                     }
@@ -230,12 +234,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if !hasVisibleWindows {
             log("Reopened with no window on screen: showing the desktop")
             programsOnly = false
+            NSApp.setActivationPolicy(.regular)
             vmWindow.show()
         }
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        linuxApps?.endLaunchers()
         portForwarder?.stop()
         if ownsPIDFile { try? FileManager.default.removeItem(at: InstanceStore.pidURL(instanceName)) }
     }
@@ -474,13 +480,30 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
             }
             exit(0)
         }
+        if CommandLine.arguments[3] == "start", CommandLine.arguments.count >= 5 {
+            // What a click on a program in the manager does: `start <program's name>`.
+            let name = CommandLine.arguments.dropFirst(4).joined(separator: " ")
+            guard let program = ProgramStore.load(instance).first(where: { $0.name == name }) else {
+                log("No program named “\(name)” in the list of \(instance.name)")
+                exit(1)
+            }
+            try ProgramStore.open(program, on: instance)
+            RunLoop.main.run(until: Date().addingTimeInterval(2))
+            exit(0)
+        }
         let list = LinuxApps.listURL(instance)
         try? FileManager.default.removeItem(at: list)
         // `openfiles <command> <file>…` keeps its words apart with tabs: paths have spaces.
-        let opensFiles = CommandLine.arguments[3] == "openfiles"
-        try CommandLine.arguments.dropFirst(3).joined(separator: opensFiles ? "\t" : " ").write(
-            to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
-        if opensFiles || CommandLine.arguments[3] == "open", InstanceStore.runningPID(instance.name) == nil {
+        // `launch <launcher's process> <command> <file>…` is what a launcher app sends.
+        let verb = CommandLine.arguments[3]
+        let opensFiles = verb == "openfiles" || verb == "launch"
+        let request = CommandLine.arguments.dropFirst(3).joined(separator: opensFiles ? "\t" : " ")
+        if opensFiles || verb == "open" {
+            try LinuxApps.post(request, to: instance)
+        } else {
+            try request.write(to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
+        }
+        if opensFiles || verb == "open", InstanceStore.runningPID(instance.name) == nil {
             // The machine is stopped: start it for its programs. It takes the request when it is up.
             try InstanceStore.growDiskIfNeeded(instance)
             try VMLauncher.start(instance.name, programsOnly: true)

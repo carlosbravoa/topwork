@@ -38,6 +38,22 @@ final class LinuxAppSession: NSObject {
     private var clipboardChange = -1
     private let writeQueue = DispatchQueue(label: "topwork.apps.write")
     var onEnd: (() -> Void)?
+    /// The launcher app that stands for this program in the Dock (its process), or 0.
+    var launcher: pid_t = 0
+
+    /// Brings the program's windows to the front; the one that had the keyboard last on top.
+    func raise() {
+        let windows = surfaces.values.map(\.window).filter { $0.canBecomeKey }
+        for window in windows where window !== lastKey { window.orderFront(nil) }
+        (lastKey ?? windows.first)?.makeKeyAndOrderFront(nil)
+    }
+    fileprivate(set) weak var lastKey: NSWindow?
+
+    /// Asks the program to close its windows, as their close buttons would.
+    func closeWindows() {
+        for (id, surface) in surfaces where surface.window.canBecomeKey { send("K", u32: [id]) }
+    }
+
     /// Runs when the program's first window is announced.
     var onFirstWindow: (() -> Void)?
     /// Runs when one of the program's windows takes the keyboard.
@@ -877,6 +893,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        session?.lastKey = window
         session?.onActive?()
         session?.offerKeymap()
         session?.offerClipboard()
@@ -1099,7 +1116,48 @@ final class LinuxApps {
         instance.directory.appendingPathComponent("apps-request")
     }
 
+    /// Requests from other processes (the manager, the launchers, `--apps`): one file each
+    /// in this folder, so that two written at the same moment are both taken.
+    static func requestsURL(_ instance: Instance) -> URL {
+        instance.directory.appendingPathComponent("apps-requests", isDirectory: true)
+    }
+
+    static func post(_ request: String, to instance: Instance) throws {
+        let directory = requestsURL(instance)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = String(format: "%.6f-%d-%@", Date().timeIntervalSince1970, getpid(), UUID().uuidString)
+        try request.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+
+    private var requestsWatcher: DispatchSourceFileSystemObject?
+
+    private func takePostedRequests() {
+        let directory = Self.requestsURL(instance)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+        for name in names where !name.hasPrefix(".") {
+            let url = directory.appendingPathComponent(name)
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            try? FileManager.default.removeItem(at: url)
+            // One left from a time this machine was not running is not acted on late.
+            if let date, date.timeIntervalSinceNow < -60 { continue }
+            for line in text.split(separator: "\n") { handle(request: String(line)) }
+        }
+    }
+
     func watchRequests() {
+        let requests = Self.requestsURL(instance)
+        try? FileManager.default.createDirectory(at: requests, withIntermediateDirectories: true)
+        let requestsDescriptor = open(requests.path, O_EVTONLY)
+        if requestsDescriptor >= 0 {
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: requestsDescriptor, eventMask: .write, queue: .main)
+            source.setEventHandler { [weak self] in self?.takePostedRequests() }
+            source.setCancelHandler { close(requestsDescriptor) }
+            source.resume()
+            requestsWatcher = source
+            takePostedRequests()
+        }
         let descriptor = open(instance.directory.path, O_EVTONLY)
         guard descriptor >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -1214,12 +1272,12 @@ final class LinuxApps {
     /// Opens files of the Mac with a program. A file in a shared folder is opened where it
     /// is, so what the program saves is saved on the Mac. Any other file is copied to
     /// ~/Topwork in the guest and the copy is opened.
-    private func openProgram(_ command: String, files: [String]) {
+    private func openProgram(_ command: String, files: [String], launcher: pid_t = 0) {
         var paths: [String] = []
         func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         func next(_ index: Int) {
             guard index < files.count else {
-                openProgram(([command] + paths.map(quoted)).joined(separator: " "))
+                openProgram(([command] + paths.map(quoted)).joined(separator: " "), launcher: launcher)
                 return
             }
             let url = URL(fileURLWithPath: files[index])
@@ -1332,7 +1390,13 @@ final class LinuxApps {
     var hasPrograms: Bool { !sessions.isEmpty || opening > 0 }
     private var opening = 0
 
-    private func openProgram(_ command: String, patience: TimeInterval = 180) {
+    private func openProgram(_ command: String, patience: TimeInterval = 180, launcher: pid_t = 0) {
+        if launcher > 0 { waitingLaunchers.insert(launcher) }
+        // The launcher leaves the Dock when the last of its program's sessions has ended.
+        func release() {
+            waitingLaunchers.remove(launcher)
+            if launcher > 0, !sessions.contains(where: { $0.launcher == launcher }) { kill(launcher, SIGTERM) }
+        }
         let scale = Int((NSScreen.main?.backingScaleFactor ?? 2).rounded())
         let deadline = Date().addingTimeInterval(patience)
         let program = program(for: command)
@@ -1356,20 +1420,21 @@ final class LinuxApps {
                     } else {
                         log("Apps: gave up on “\(command)”: the guest's runner did not answer")
                         self.opening -= 1
+                        release()
                         notice.fail("Ubuntu did not answer. The virtual machine may need Topwork's program support (scripts/apps-setup.sh).")
                     }
                     return
                 }
                 self.opening -= 1
+                session.launcher = launcher
                 self.sessions.append(session)
+                self.waitingLaunchers.remove(launcher)
                 notice.say("Opening \(program.name)…")
                 session.onFirstWindow = { notice.close() }
-                // In the Dock, the machine shows the icon of the program in front.
-                session.onActive = { NSApp.applicationIconImage = program.icon }
                 session.onEnd = { [weak self, weak session] in
                     notice.close()
                     self?.sessions.removeAll { $0 === session }
-                    if self?.sessions.isEmpty == true { NSApp.applicationIconImage = nil }
+                    release()
                 }
                 // A program that shows no window (or takes very long) does not keep the notice up.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 45) { notice.close() }
@@ -1412,9 +1477,36 @@ final class LinuxApps {
         let url = Self.requestURL(instance)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
         try? FileManager.default.removeItem(at: url)
-        for line in text.split(separator: "\n") {
+        for line in text.split(separator: "\n") { handle(request: String(line)) }
+    }
+
+    /// The launchers whose programs are open, by process.
+    private var launchers: Set<pid_t> { Set(sessions.map(\.launcher).filter { $0 > 0 }) }
+
+    /// Ends the launcher apps: their programs are gone, or the machine stops.
+    func endLaunchers() {
+        for pid in launchers.union(waitingLaunchers) { kill(pid, SIGTERM) }
+        waitingLaunchers.removeAll()
+    }
+    private var waitingLaunchers: Set<pid_t> = []
+
+    private func handle(request line: String) {
+        do {
             let words = line.split(separator: " ", maxSplits: 2).map(String.init)
-            if words.count == 3, words[0] == "run" || words[0] == "rungpu", let scale = Int(words[1]) {
+            let fields = line.split(separator: "\t").map(String.init)
+            if fields.count >= 3, fields[0] == "launch", let pid = pid_t(fields[1]) {
+                // launch <launcher's process> <command> <file>…: from a launcher app, which
+                // stays in the Dock for as long as the program runs.
+                openProgram(fields[2], files: Array(fields.dropFirst(3)), launcher: pid)
+            } else if fields.count == 2, fields[0] == "raise", let pid = pid_t(fields[1]) {
+                let mine = sessions.filter { $0.launcher == pid }
+                guard !mine.isEmpty else { return }
+                log("Apps: launcher \(pid) chosen: its \(mine.count) program(s) come to the front")
+                NSApp.activate(ignoringOtherApps: true)
+                mine.forEach { $0.raise() }
+            } else if fields.count == 2, fields[0] == "quit", let pid = pid_t(fields[1]) {
+                sessions.filter { $0.launcher == pid }.forEach { $0.closeWindows() }
+            } else if words.count == 3, words[0] == "run" || words[0] == "rungpu", let scale = Int(words[1]) {
                 LinuxAppSession.start(
                     words[2], scale: scale, gpu: words[0] == "rungpu", instance: instance, vm: vm,
                     readResource: readResource

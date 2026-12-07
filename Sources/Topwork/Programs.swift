@@ -35,15 +35,72 @@ enum ProgramStore {
         return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
-    /// Opens the program in a Mac window. A stopped machine is started for it, without its
-    /// desktop window; its process takes the request when it is up.
-    static func open(_ command: String, on instance: Instance) throws {
-        try command.write(
-            to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8, prefix: "open ")
+    /// Opens the program in a Mac window, through its launcher app, which then stands for
+    /// it in the Dock. A stopped machine is started for it, without its desktop window.
+    static func open(_ program: LinuxProgram, on instance: Instance) throws {
+        if VMLauncher.helperURL != nil {
+            // Made again each time: it is small, and so follows a moved Topwork or a new icon.
+            let app = try makeLauncher(program, instance, in: runningLauncherDirectory(instance))
+            let configuration = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.openApplication(at: app, configuration: configuration) { _, error in
+                if let error { log("Could not open \(program.name): \(error.localizedDescription)") }
+            }
+            return
+        }
+        // Not running from the assembled bundle: no launcher program, so no Dock icon.
+        try LinuxApps.post("open \(program.command)", to: instance)
         if InstanceStore.runningPID(instance.name) == nil {
             try InstanceStore.growDiskIfNeeded(instance)
             try VMLauncher.start(instance.name, programsOnly: true)
         }
+    }
+
+    /// Launchers the manager opens programs through, apart from those the user asked for
+    /// in Applications. One folder per machine, so each can be named after the program alone.
+    static func runningLauncherDirectory(_ instance: Instance) -> URL {
+        LinuxApps.cacheURL(instance).appendingPathComponent("launchers", isDirectory: true)
+    }
+
+    static func launcherIdentifier(_ program: LinuxProgram, _ instance: Instance) -> String {
+        "io.github.carlosbravoa.topwork.launcher."
+            + "\(instance.name)-\(program.name)".unicodeScalars.map {
+                CharacterSet.alphanumerics.contains($0) && $0.isASCII ? String($0) : "-"
+            }.joined()
+    }
+
+    /// The Linux icon as PNG on a square canvas, a little smaller than the canvas: Mac
+    /// icons leave a margin, and one that fills its square looks too big next to them.
+    private static func macIcon(_ image: NSImage, pixels: Int) -> Data? {
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let side = CGFloat(pixels) * 0.82
+        let size = image.size
+        let scale = size.width > 0 && size.height > 0 ? min(side / size.width, side / size.height) : 1
+        let drawn = NSSize(width: size.width * scale, height: size.height * scale)
+        image.draw(in: NSRect(
+            x: (CGFloat(pixels) - drawn.width) / 2, y: (CGFloat(pixels) - drawn.height) / 2,
+            width: drawn.width, height: drawn.height))
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.representation(using: .png, properties: [:])
+    }
+
+    /// An icon file: a header and one entry per size, each a type, a length and a PNG.
+    private static func icns(_ entries: [(type: String, png: Data)]) -> Data {
+        func number(_ value: Int) -> Data {
+            Data([UInt8(value >> 24 & 0xff), UInt8(value >> 16 & 0xff), UInt8(value >> 8 & 0xff), UInt8(value & 0xff)])
+        }
+        var body = Data()
+        for entry in entries {
+            body.append(Data(entry.type.utf8))
+            body.append(number(entry.png.count + 8))
+            body.append(entry.png)
+        }
+        return Data("icns".utf8) + number(body.count + 8) + body
     }
 
     private static func documentTypes(_ program: LinuxProgram) -> [[String: Any]] {
@@ -72,16 +129,27 @@ enum ProgramStore {
         return launcherDirectory.appendingPathComponent("\(safe) (\(instance.name)).app", isDirectory: true)
     }
 
-    /// A small app in `~/Applications/Topwork` that opens the program: Spotlight, Launchpad
-    /// and the Dock find it there. It holds a small program that passes the request (and
-    /// files opened with it) on to Topwork, and the program's icon.
+    /// A small app that stands for the program on the Mac: Spotlight, Launchpad and the
+    /// Dock find it in `~/Applications/Topwork`, the Finder offers it for the program's
+    /// kinds of file, and while the program runs it is its icon in the Dock. It holds a
+    /// small program that passes requests on to Topwork, and the program's icon.
     @discardableResult
-    static func makeLauncher(_ program: LinuxProgram, _ instance: Instance) throws -> URL {
+    static func makeLauncher(_ program: LinuxProgram, _ instance: Instance, in directory: URL? = nil) throws -> URL {
         let files = FileManager.default
-        let app = launcherURL(program, instance)
+        var app = launcherURL(program, instance)
+        if let directory {
+            app = directory.appendingPathComponent(app.lastPathComponent.replacingOccurrences(of: " (\(instance.name))", with: ""))
+        }
+        // A launcher that is running is left alone: opening it again reaches that one.
+        let identifier = launcherIdentifier(program, instance)
+        if files.fileExists(atPath: app.path),
+            !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
+        { return app }
         try? files.removeItem(at: app)
         let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        let resources = app.appendingPathComponent("Contents/Resources", isDirectory: true)
         try files.createDirectory(at: macOS, withIntermediateDirectories: true)
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
 
         // The launcher's program is a copy of the small one Topwork carries: it takes the
         // files the Finder hands over, which a script cannot.
@@ -91,10 +159,6 @@ enum ProgramStore {
         }
         try files.copyItem(at: stub, to: macOS.appendingPathComponent("launch"))
 
-        let identifier = "io.github.carlosbravoa.topwork.launcher."
-            + "\(instance.name)-\(program.name)".unicodeScalars.map {
-                CharacterSet.alphanumerics.contains($0) && $0.isASCII ? String($0) : "-"
-            }.joined()
         let info: [String: Any] = [
             "CFBundleExecutable": "launch",
             "CFBundleIdentifier": identifier,
@@ -103,8 +167,8 @@ enum ProgramStore {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0",
             "CFBundleInfoDictionaryVersion": "6.0",
-            // The launcher only passes the request on; the windows belong to the machine's process.
-            "LSUIElement": true,
+            "CFBundleIconFile": "icon",
+            "NSHighResolutionCapable": true,
             "TopworkVM": instance.name,
             "TopworkCommand": program.command,
             "TopworkApp": Bundle.main.bundlePath,
@@ -115,16 +179,15 @@ enum ProgramStore {
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: app.appendingPathComponent("Contents/Info.plist"))
         if let url = program.iconURL, let image = NSImage(contentsOf: url) {
-            NSWorkspace.shared.setIcon(image, forFile: app.path)
+            // As an icon file for the Finder, the Dock and Launchpad, and as a picture the
+            // launcher sets on itself when it runs.
+            if let large = macIcon(image, pixels: 512), let small = macIcon(image, pixels: 256) {
+                try? large.write(to: resources.appendingPathComponent("icon.png"))
+                try? icns([("ic08", small), ("ic09", large)]).write(to: resources.appendingPathComponent("icon.icns"))
+            }
         }
         LSRegisterURL(app as CFURL, true)
         return app
-    }
-}
-
-extension String {
-    fileprivate func write(to url: URL, atomically: Bool, encoding: String.Encoding, prefix: String) throws {
-        try (prefix + self).write(to: url, atomically: atomically, encoding: encoding)
     }
 }
 
@@ -197,7 +260,7 @@ struct ProgramsSection: View {
         if let last = model.lastOpened, last.name == program.name, Date().timeIntervalSince(last.date) < 1.5 { return }
         model.lastOpened = (program.name, Date())
         do {
-            try ProgramStore.open(program.command, on: item.instance)
+            try ProgramStore.open(program, on: item.instance)
             model.programsMessage[item.id] =
                 item.isRunning ? nil : "Starting the virtual machine for \(program.name)…"
         } catch {

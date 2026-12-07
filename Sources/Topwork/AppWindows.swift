@@ -179,8 +179,35 @@ final class LinuxAppSession: NSObject {
 
     // MARK: Messages from the compositor (main thread)
 
+    /// Subsurfaces announced before the window they belong to, by that window's id, and
+    /// the last picture of a surface that is not known yet. Firefox makes a menu's content
+    /// surface first and the menu itself after it; without these the menu stayed empty.
+    private var earlySubsurfaces: [UInt32: [Data]] = [:]
+    private var earlyPictures: [UInt32: (type: UInt8, message: Data)] = [:]
+
+    /// A window or subsurface has appeared: what arrived for it too early is applied now.
+    private func applyEarly(for id: UInt32) {
+        for message in earlySubsurfaces.removeValue(forKey: id) ?? [] {
+            handle(UInt8(ascii: "S"), message)
+        }
+        if let picture = earlyPictures.removeValue(forKey: id) {
+            handle(picture.type, picture.message)
+        }
+    }
+
     private func handle(_ type: UInt8, _ p: Data) {
-        switch Character(UnicodeScalar(type)) {
+        let kind = Character(UnicodeScalar(type))
+        if kind == "F" || kind == "M", p.count >= 4 {
+            let id = p.u32(0)
+            if surfaces[id] == nil, subsurfaceWindow[id] == nil {
+                // Kept for when the surface is announced, and answered, so that the
+                // program goes on drawing.
+                earlyPictures[id] = (type, p)
+                acknowledge(id)
+                return
+            }
+        }
+        switch kind {
         case "W":
             guard p.count >= 20 else { return }
             let id = p.u32(0)
@@ -191,6 +218,7 @@ final class LinuxAppSession: NSObject {
             log("Apps: window \(id) “\(title)”")
             onFirstWindow?()
             onFirstWindow = nil
+            applyEarly(for: id)
         case "U":
             guard p.count >= 24 else { return }
             let id = p.u32(0)
@@ -199,6 +227,7 @@ final class LinuxAppSession: NSObject {
             surfaces[id]?.close()
             surfaces[id] = LinuxSurface(id: id, session: self, popupOf: parent, at: origin)
             log("Apps: popup \(id) at \(Int(origin.x)),\(Int(origin.y))")
+            applyEarly(for: id)
         case "T":
             guard p.count >= 6 else { return }
             surfaces[p.u32(0)]?.window.title = p.string(4).0
@@ -210,6 +239,8 @@ final class LinuxAppSession: NSObject {
                 subsurfaceWindow[id] = nil
                 return
             }
+            earlySubsurfaces[id] = nil
+            earlyPictures[id] = nil
             surfaces[id]?.close()
             surfaces[id] = nil
             subsurfaceWindow = subsurfaceWindow.filter { $0.value != id }
@@ -227,10 +258,16 @@ final class LinuxAppSession: NSObject {
                 origin.x += sub.origin.x
                 origin.y += sub.origin.y
             }
-            guard let surface = surfaces[windowID] else { return }
+            guard let surface = surfaces[windowID] else {
+                // Its window has not been announced yet.
+                earlySubsurfaces[parent, default: []].append(p)
+                log("Apps: subsurface \(id) came before its window \(parent)")
+                return
+            }
             _ = surface.place(
                 subsurface: id, at: origin, z: Int(Int32(bitPattern: p.u32(16))), takesInput: p[20] != 0)
             subsurfaceWindow[id] = windowID
+            applyEarly(for: id)
         case "F":
             guard p.count >= 30 else { return }
             let id = p.u32(0)
@@ -1372,6 +1409,12 @@ final class LinuxApps {
     }
 
     private func take(event: [String: Any]) {
+        if event["type"] as? String == "programs" {
+            // A program was installed or removed in Ubuntu: the list is asked for again.
+            log("Apps: the guest's programs changed")
+            refreshPrograms()
+            return
+        }
         guard event["type"] as? String == "notification" else { return }
         let app = event["app"] as? String ?? ""
         let title = event["title"] as? String ?? ""

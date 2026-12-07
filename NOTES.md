@@ -1438,3 +1438,28 @@ it did not. The app now signs each launcher ad hoc (`/usr/bin/codesign --force -
 part of macOS) after making it, which is valid for an app made on the same Mac. The
 release was not tried with launchers before it went out; a release check has to open a
 program from the built image.
+
+### Found by a person after 0.4.1
+
+- **A snap installed while a terminal is open did not start from it** (`snap-store`:
+  "… is not a snap cgroup for tag snap.snap-store.snap-store"). The wrappers that send a
+  snap to the user's bus were made only when a program started, so a snap installed
+  later had none and ran on the program's private bus.
+- **A program installed in Ubuntu did not appear on the Mac** until the machine was
+  started again.
+  Both: the runner now looks at the application folders and `/snap/bin` every three
+  seconds; on a change it makes the wrappers again and sends `{"type": "programs"}` to
+  the Mac, which asks for the list again. Checked by adding and removing a desktop file:
+  26 programs, then 25, within seconds.
+- **Firefox's menu (the three lines) was an empty, invisible window.** Firefox draws a
+  menu into a subsurface that it makes before the menu's own surface, and the compositor
+  announces each at its first picture: the subsurface and its picture reached the Mac
+  before the popup they belong to, and were dropped (`subsurface 4 came before its
+  window 5`). The Mac now keeps a subsurface whose window it does not know, and the last
+  picture of a surface it does not know, and applies them when the window is announced.
+  The menu is as tall as the window allows and scrolls, because the compositor keeps
+  popups inside the window; on GNOME it may reach beyond.
+- **Firefox was sluggish.** At that moment the guest had 66 MB of 3.3 GB free, no swap,
+  and `kswapd` at work: a GNOME session was logged in on the desktop (gnome-shell and its
+  helpers) besides Ptyxis, Files, Text Editor, snapd installing and Firefox. Not a fault
+  of the display path; 4 GB is little for the desktop and the programs together.

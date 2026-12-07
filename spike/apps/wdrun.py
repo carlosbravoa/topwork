@@ -286,6 +286,42 @@ def pass_events():
                         pass
 
 
+def watch_programs():
+    """Notices a program installed or removed while the machine runs.
+
+    The snap wrappers are made again, so that a snap installed a minute ago starts from a
+    terminal that was already open, and the host is told to ask for the list again.
+    """
+    import time
+
+    def state():
+        found = []
+        for directory in APPLICATION_DIRS + ("/snap/bin",):
+            try:
+                found.append((directory, os.stat(directory).st_mtime_ns, tuple(sorted(os.listdir(directory)))))
+            except OSError:
+                found.append((directory, 0, ()))
+        return found
+
+    last = state()
+    while True:
+        time.sleep(3)
+        now = state()
+        if now == last:
+            continue
+        last = now
+        try:
+            snap_shims()
+        except OSError:
+            pass
+        with listeners_lock:
+            for listener in list(listeners):
+                try:
+                    listener.sendall(b'{"type": "programs"}\n')
+                except OSError:
+                    pass
+
+
 def serve(connection, number):
     try:
         request = read_line(connection)
@@ -379,6 +415,7 @@ def main():
     listener.listen(8)
     print(f"listening on vsock port {PORT}", flush=True)
     threading.Thread(target=pass_events, daemon=True).start()
+    threading.Thread(target=watch_programs, daemon=True).start()
     # Notifications on the user's own bus (snaps use it, and a desktop session if there is one).
     if os.path.exists(os.path.join(RUNTIME, "bus")):
         environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUNTIME}/bus")

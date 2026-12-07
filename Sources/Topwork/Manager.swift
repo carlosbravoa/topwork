@@ -65,6 +65,10 @@ final class ManagerModel: ObservableObject {
     @Published var draftName = ""
     @Published var draft = InstanceSettings()
     @Published var draftStartNow = true
+    /// The password typed in the New sheet. Empty when the app is to generate one.
+    @Published var draftPassword = ""
+    @Published var draftPasswordRepeat = ""
+    @Published var draftGeneratePassword = false
     // The forwarded port being filled in, for the selected virtual machine.
     @Published var forwardHostPort = ""
     @Published var forwardGuestPort = ""
@@ -93,6 +97,9 @@ final class ManagerModel: ObservableObject {
         draft = settings
         draftName = ""
         draftStartNow = true
+        draftPassword = ""
+        draftPasswordRepeat = ""
+        draftGeneratePassword = false
     }
 
     func reload() {
@@ -168,13 +175,22 @@ final class ManagerModel: ObservableObject {
         }
     }
 
-    func create(name: String, settings: InstanceSettings, start: Bool) -> Bool {
+    /// `password` is the one the user chose; nil lets the app generate one on first start.
+    func create(name: String, settings: InstanceSettings, start: Bool, password: String? = nil) -> Bool {
         do {
             var settings = settings
             settings.vulkan =
                 settings.vulkan && settings.gpuAcceleration
                 && InstanceSettings.vulkanReleases.contains(settings.release)
             let instance = try InstanceStore.create(name: name, settings: settings)
+            if let password {
+                // Only the hash is kept. The first start puts it in the cloud-init seed.
+                let written = FileManager.default.createFile(
+                    atPath: instance.passwordHashURL.path,
+                    contents: Data((SHA512Crypt.hash(password) + "\n").utf8),
+                    attributes: [.posixPermissions: 0o600])
+                if !written { throw PoCError("Could not save the password.") }
+            }
             reload()
             selection = instance.name
             if start { self.start(instance.name) }
@@ -456,8 +472,12 @@ private struct VMDetail: View {
 
             Section("Access") {
                 LabeledContent("User name", value: "ubuntu")
-                LabeledContent("Password") {
-                    Button("Copy to Clipboard") { model.copyPassword(name) }
+                if item.instance.hasChosenPassword {
+                    LabeledContent("Password", value: "The one you chose")
+                } else {
+                    LabeledContent("Password") {
+                        Button("Copy to Clipboard") { model.copyPassword(name) }
+                    }
                 }
                 LabeledContent("Files") {
                     Button("Show in Finder") {
@@ -543,6 +563,17 @@ struct NewVMSheet: View {
         return nil
     }
 
+    private var passwordProblem: String? {
+        if model.draftPasswordRepeat.isEmpty || model.draftPassword == model.draftPasswordRepeat {
+            return nil
+        }
+        return "The two passwords are different."
+    }
+    private var passwordReady: Bool {
+        model.draftGeneratePassword
+            || (!model.draftPassword.isEmpty && model.draftPassword == model.draftPasswordRepeat)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Form {
@@ -555,6 +586,24 @@ struct NewVMSheet: View {
                         ForEach(InstanceSettings.releases, id: \.codename) {
                             Text($0.title).tag($0.codename)
                         }
+                    }
+                }
+                Section("Password") {
+                    Picker("Password for the user ubuntu", selection: $model.draftGeneratePassword) {
+                        Text("Choose my own").tag(false)
+                        Text("Generate one").tag(true)
+                    }
+                    if model.draftGeneratePassword {
+                        Text("The app makes a password and keeps it on this Mac. Copy it from the virtual machine's settings.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        SecureField("Password", text: $model.draftPassword)
+                        SecureField("Repeat password", text: $model.draftPasswordRepeat)
+                        if let passwordProblem {
+                            Text(passwordProblem).font(.caption).foregroundStyle(.red)
+                        }
+                        Text("Ubuntu asks for it when you log in or unlock the screen. The app does not keep it.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Section("Resources") {
@@ -617,10 +666,17 @@ struct NewVMSheet: View {
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("Create") {
-                    if model.create(name: name, settings: settings, start: model.draftStartNow) { dismiss() }
+                    let password = model.draftGeneratePassword ? nil : model.draftPassword
+                    if model.create(
+                        name: name, settings: settings, start: model.draftStartNow, password: password)
+                    {
+                        model.draftPassword = ""
+                        model.draftPasswordRepeat = ""
+                        dismiss()
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(name.isEmpty || nameProblem != nil)
+                .disabled(name.isEmpty || nameProblem != nil || !passwordReady)
             }
             .padding(16)
         }

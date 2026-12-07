@@ -315,23 +315,32 @@ if (4...5).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "-
     exit(ok ? 0 : 1)
 }
 
-// Developer check: `--create <name> [--release=<codename>] [--vulkan] [shared folder]` does what the manager's New sheet does
+// Developer check: `--create <name> [--release=<codename>] [--vulkan] [--password-stdin] [shared folder]` does what the manager's New sheet does
 // with its default values, starts the virtual machine through the helper app, and exits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
     let ok = MainActor.assumeIsolated { () -> Bool in
         let model = ManagerModel(polling: false)
         model.resetDraft()
+        var password: String?
         // `--release=<codename>` picks the Ubuntu release; other arguments are shared folders.
         for argument in CommandLine.arguments.dropFirst(3) {
             if argument.hasPrefix("--release=") {
                 model.draft.release = String(argument.dropFirst("--release=".count))
             } else if argument == "--vulkan" {
                 model.draft.vulkan = true
+            } else if argument == "--password-stdin" {
+                // The password for the user `ubuntu`, as one line on standard input.
+                password = readLine(strippingNewline: true)
             } else {
                 model.draft.sharedFolders.append(argument)
             }
         }
-        let created = model.create(name: CommandLine.arguments[2], settings: model.draft, start: true)
+        if let chosen = password, chosen.isEmpty {
+            log("Error: --password-stdin read an empty password")
+            return false
+        }
+        let created = model.create(
+            name: CommandLine.arguments[2], settings: model.draft, start: true, password: password)
         if let message = model.errorMessage { log("Error: \(message)") }
         return created
     }

@@ -132,6 +132,9 @@ struct Instance {
     }
     var machineIdentifierURL: URL { directory.appendingPathComponent("machine-id") }
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
+    /// Present when the user chose the password: its SHA-512 crypt hash, and no `guest-password`.
+    var passwordHashURL: URL { directory.appendingPathComponent("guest-password-hash") }
+    var hasChosenPassword: Bool { FileManager.default.fileExists(atPath: passwordHashURL.path) }
     /// Written by the VM's process while it runs: which forwarded ports are open.
     var portForwardStatusURL: URL { directory.appendingPathComponent("port-forwards.json") }
 

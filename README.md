@@ -94,8 +94,10 @@ Opening the app shows the list of virtual machines.
   and the like. Enter the Ubuntu port (and a different Mac port if you want one) and press
   Add: a server on port 3000 in Ubuntu is then at `http://localhost:3000` on the Mac.
   Changes apply at once, also while the VM runs. Details below.
-- **Access**: log in as `ubuntu`. "Copy Password" copies the generated password, which is
-  stored in the instance directory in the file `guest-password`.
+- **Access**: log in as `ubuntu` with the password you chose in the New sheet. The app keeps
+  only its hash (`guest-password-hash`), which also goes into the cloud-init seed. If you let
+  the app generate the password instead, it is stored in clear text in the file
+  `guest-password`, and "Copy to Clipboard" copies it.
 - **Delete** moves the VM's files to the Trash.
 
 ## Port forwarding
@@ -139,15 +141,7 @@ it, what cannot be done today, what is worth trying later, and smaller gaps.
 
 In this order. Each item ends with a test on `check2404` and `check2604`.
 
-1. **A password the user chooses.** Today the app generates the `ubuntu` password, writes
-   it in clear text to `guest-password` and to `seed.iso`, and the manager copies it to the
-   clipboard.
-   - The New sheet asks for a password (twice), with "Generate" as the other choice.
-   - Only a SHA-512 crypt hash goes into `seed.iso` (cloud-init's `hashed_passwd`). macOS's
-     `crypt()` cannot make that hash, so it is computed in the app with CryptoKit.
-   - A password the user typed is not stored on the Mac at all, and such a VM has no "Copy
-     to Clipboard" row. Existing VMs keep working as they are.
-2. **Sleep, wake and the rest of the VM's life.** The pause on sleep and resume on wake
+1. **Sleep, wake and the rest of the VM's life.** The pause on sleep and resume on wake
    were added after a hang but never ran through a real sleep.
    - Close the lid with a VM running, for a minute and for a night. Needs someone at the
      Mac. Check the log lines, the guest, sound, the network, shared folders and forwarded
@@ -160,7 +154,7 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
      (the suspect is GNOME's own confirmation), and send the request through the agent if
      the power button is not enough.
    - Moving the window between a Retina and a plain display, and unplugging a display.
-3. **Drag and drop of files.**
+2. **Drag and drop of files.**
    - Stage 1, Mac to Ubuntu: dropping files on the VM window sends them over the guest
      channel to `~/Downloads` and shows a notification in Ubuntu.
    - Stage 2: the drop lands on the program under the pointer. The agent's session part
@@ -169,7 +163,7 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
    - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
      to be told where the window ends. To be designed after stage 2, and it may be easier
      in the desktop-less mode below, where the app's own compositor sees every drag.
-4. **USB pass-through.** macOS 27 has a public API for exactly this:
+3. **USB pass-through.** macOS 27 has a public API for exactly this:
    `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
    devices listed by the new AccessoryAccess framework.
    - First, a short test: AccessoryAccess needs the entitlement
@@ -322,7 +316,7 @@ Aids for development and for testing without a screen:
 
 | Command | Effect |
 | --- | --- |
-| `<binary> --create <name> [--release=noble\|resolute] [folder]` | Creates an instance like the New sheet does |
+| `<binary> --create <name> [--release=noble\|resolute] [--password-stdin] [folder]` | Creates an instance like the New sheet does. `--password-stdin` reads the `ubuntu` password as one line from standard input; without it the app generates one |
 | `<binary> --snapshot manager\|new\|<instance> <png>` | Renders a manager screen to a file |
 | `<binary> --convert-qcow2 <image> <raw>` | Runs the built-in qcow2 converter |
 | `kill -USR1 <VM pid>` | Writes the current frame to `frame.png` in the instance directory (GPU device only) |
@@ -365,7 +359,8 @@ Each instance lives in `~/Library/Application Support/Topwork/<instance>/`:
 | `efivars` | EFI variable store |
 | `seed.iso` | cloud-init NoCloud seed (`user-data`, `meta-data`) |
 | `machine-id` | `VZGenericMachineIdentifier` |
-| `guest-password` | Password of the `ubuntu` user |
+| `guest-password-hash` | SHA-512 crypt hash of the `ubuntu` password, when the user chose it |
+| `guest-password` | The `ubuntu` password in clear text, when the app generated it |
 | `share/` | Default shared folder, used when `sharedFolders` is empty |
 | `vm.pid`, `vm.log` | Process and log of the running VM |
 | `port-forwards.json` | While the VM runs: which forwarded ports are open, for the manager |

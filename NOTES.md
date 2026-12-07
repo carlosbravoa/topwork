@@ -844,8 +844,14 @@ the reboot. Whether the display would work without it was not tested.
 **cloud-init's `mounts` module cannot be used for virtiofs.** It expects a block device name and
 drops other entries, so the `hostshare` line is appended to `/etc/fstab` from `runcmd`.
 
-**The guest password is stored in clear text** in `guest-password` and inside `seed.iso` (both
-mode 0600). Acceptable for a PoC only.
+**The guest password.** The user types it in the New sheet (or gives it to `--create` with
+`--password-stdin`). The app computes its SHA-512 crypt hash (`PasswordHash.swift`, since
+macOS's `crypt()` has no `$6$`), writes it to `guest-password-hash` (mode 0600) and puts it
+in `seed.iso` with `type: hash`. The password itself is never written. Checked on Ubuntu
+26.04: the hash equals `openssl passwd -6` with the same salt, `/etc/shadow` holds it, `su`
+accepts the password and refuses a wrong one, and the seed does not contain the clear text.
+A VM whose password the app generated keeps it in clear text in `guest-password` and in the
+seed, as before.
 
 ## Open questions
 

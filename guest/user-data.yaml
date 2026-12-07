@@ -16,7 +16,7 @@ chpasswd:
   users:
     - name: ubuntu
       password: "@@PASSWORD@@"
-      type: text
+      type: @@PASSWORD_TYPE@@
 
 ssh_pwauth: false
 

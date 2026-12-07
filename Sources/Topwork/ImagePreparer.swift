@@ -117,13 +117,15 @@ struct ImagePreparer {
         status("Building the cloud-init seed ISO…")
         var userData = try guestResource("user-data.yaml")
 
+        let password = try guestPassword()
         let keys = hostSSHKeys()
         if keys.isEmpty {
             log("Warning: no SSH public key in ~/.ssh, the guest will have no SSH access")
         }
         userData = userData
             .replacingOccurrences(of: "@@HOSTNAME@@", with: hostName)
-            .replacingOccurrences(of: "@@PASSWORD@@", with: try guestPassword())
+            .replacingOccurrences(of: "@@PASSWORD@@", with: password.value)
+            .replacingOccurrences(of: "@@PASSWORD_TYPE@@", with: password.isHash ? "hash" : "text")
             .replacingOccurrences(
                 of: "@@SSH_KEYS@@", with: keys.map { "\"\($0)\"" }.joined(separator: ", "))
             .replacingOccurrences(of: "@@DISPLAY_SCALE@@", with: instance.settings.retina ? "2" : "1")
@@ -161,7 +163,7 @@ struct ImagePreparer {
                 "makehybrid", "-iso", "-joliet", "-default-volume-name", "cidata",
                 "-o", instance.seedISOURL.path, staging.path,
             ])
-        // The ISO holds the guest password in clear text.
+        // The ISO holds the guest password: its hash, or clear text if the app generated it.
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: instance.seedISOURL.path)
     }
 
@@ -197,11 +199,16 @@ struct ImagePreparer {
         }.filter { !$0.isEmpty && !$0.contains("\"") }
     }
 
-    /// The password for the `ubuntu` user, generated once and kept in a 0600 file.
-    private func guestPassword() throws -> String {
+    /// The password for the `ubuntu` user: the hash of the one the user chose, or one
+    /// generated once and kept in clear text in a 0600 file.
+    private func guestPassword() throws -> (value: String, isHash: Bool) {
+        if let hash = try? String(contentsOf: instance.passwordHashURL, encoding: .utf8) {
+            let trimmed = hash.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("$6$"), !trimmed.contains("\"") { return (trimmed, true) }
+        }
         if let existing = try? String(contentsOf: instance.passwordURL, encoding: .utf8) {
             let trimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+            if !trimmed.isEmpty { return (trimmed, false) }
         }
         let alphabet = Array("abcdefghijkmnpqrstuvwxyz23456789")
         var generator = SystemRandomNumberGenerator()
@@ -210,7 +217,7 @@ struct ImagePreparer {
             atPath: instance.passwordURL.path,
             contents: Data((password + "\n").utf8),
             attributes: [.posixPermissions: 0o600])
-        return password
+        return (password, false)
     }
 }
 

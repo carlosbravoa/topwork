@@ -2,8 +2,14 @@
 
 *Topworking is grafting a new variety onto an established tree.*
 
-A native macOS app that boots an Ubuntu desktop VM with Apple's Virtualization framework and
-shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
+A native macOS app that runs Ubuntu virtual machines with Apple's Virtualization framework.
+It shows a machine in two ways, and a running machine switches between them at any time:
+
+- **The Ubuntu desktop in a window** (`VZVirtualMachineView`).
+- **Linux programs as Mac windows**, without the desktop: each program in windows of its
+  own, with its own icon in the Dock. New in 0.4.0 and early.
+
+No RDP, VNC or X11 forwarding in either. On macOS 27 both draw with the Mac's GPU.
 
 ![Ubuntu 26.04 desktop in the app: a terminal with fastfetch, glxinfo and vulkaninfo, and vkcube running](Docs/screenshot.png)
 
@@ -11,9 +17,6 @@ shows it in a window (`VZVirtualMachineView`). No RDP, VNC or X11 forwarding.
 by the app. fastfetch shows the virtual hardware the guest sees. The `glxinfo` lines show
 OpenGL rendered by the Mac's GPU through virgl, the `vulkaninfo` lines show Vulkan 1.4
 through Venus, and the cube on the left is `vkcube` drawing with it.*
-
-It can also show the Linux programs of a VM as Mac windows of their own, each with its
-icon in the Dock, without the desktop (new and early; see "Using the app").
 
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, forwards ports of the guest to the Mac, and on macOS 27 gives the guest
@@ -93,8 +96,9 @@ Opening the app shows the list of virtual machines.
   again.
 - **About Topwork**, in the app menu, shows the version and the build. The manager shows
   them at the bottom of its list.
-- **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
-  with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
+- **Start / Show Desktop / Hide Desktop / Shut Down** for the selected VM. Each VM runs in
+  its own process, so the manager can be closed while VMs run; its Dock icon is there while
+  its desktop window is shown. With the desktop hidden the VM runs on for its programs. Closing a VM
   window, Shut Down or quitting asks Ubuntu to shut down. If a program in Ubuntu holds that
   back, the app asks again after 20 seconds in a way programs cannot refuse, and stops the
   VM by force only after 90 seconds. Logging out of the Mac waits for this. After a pause,
@@ -172,8 +176,8 @@ or the `portForwards` key of the VM's `config.json` (see "Instance state").
 
 ## Roadmap
 
-The list is in five parts: the plan for the next session, an exploration that runs beside
-it, what cannot be done today, what is worth trying later, and smaller gaps.
+The list is in five parts: desktop integration, Linux programs as Mac windows, what cannot
+be done today, what is worth trying later, and smaller gaps.
 
 ### Next: desktop integration
 
@@ -197,10 +201,10 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
      the VM's view gets no pointer events, so Ubuntu's pointer does not follow; and a drag
      started by a helper through Xwayland needs a real pressed button, which a helper
      cannot fake for Wayland programs. A compositor of our own sees and decides both, so
-     this moves to the desktop-less mode below.
+     this moves to the programs mode below.
    - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
      to be told where the window ends. To be designed after stage 2, and it may be easier
-     in the desktop-less mode below, where the app's own compositor sees every drag.
+     in the programs mode below, where the app's own compositor sees every drag.
 3. **USB pass-through.** macOS 27 has a public API for exactly this:
    `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
    devices listed by the new AccessoryAccess framework.
@@ -213,91 +217,59 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
      listing the Mac's devices, attach and detach while running, and handle unplugging.
    - Test with a USB stick, a serial adapter and a webcam.
 
-### Exploration: Linux programs as Mac windows, without the desktop
+### Linux programs as Mac windows
 
-The goal: start a Linux program from the Mac and get its windows as Mac windows, with no
-GNOME desktop in between. To run beside the work above, as a spike of its own; nothing of
-it goes into the app until the questions below have answers.
+In the app since 0.4.0; "Programs" under "Using the app" says how to use it. This part
+says how it works and what is left.
 
-**The approach to try first** is the one [Finestra](https://github.com/carlosbravoa/finestra)
-uses for the browser: a small headless Wayland compositor in the guest, to which the
-programs connect, and which hands each window to the other side. Finestra's `wdcomp`
-already speaks the Wayland protocols, runs Xwayland for X11 programs and returns input.
-Here the other side is the Mac: one `NSWindow` per Linux window.
+**How it works.** A small headless Wayland compositor runs in the guest, one per program:
+`wdcomp` from [Finestra](https://github.com/carlosbravoa/finestra), which shows Linux
+programs in a browser, with a patch of Topwork's (`spike/apps/wdcomp-gpu.patch`). The
+programs connect to it, and it hands every window to the Mac, where each becomes an
+`NSWindow`. `wdcomp` speaks the Wayland protocols and runs Xwayland for X11 programs.
 
-What Topwork can add is the transport. `wdcomp` makes programs draw without the GPU and
-sends compressed pixels. Topwork owns the guest's GPU device, so the compositor can take
-the program's GPU buffer, ask the kernel for its virtio-gpu resource number, and send only
-that number over the guest channel; the app already holds that resource as a texture and
-can show it in the window with no copy. Programs keep OpenGL and Vulkan.
+What Topwork adds is the transport. It owns the guest's GPU device, so the compositor takes
+the program's GPU buffer, asks the kernel for its virtio-gpu resource number and sends only
+that number over the guest channel. The app already holds that resource as a texture and
+shows it in the window without a copy. Programs keep OpenGL. Measured at 60 frames a
+second, against sending pixels: the guest's processor use fell from 172% to 6% in a 3D
+test, and the guest sends 2 kB/s instead of 12 to 16 MB/s.
 
-**Other ways, for comparison:**
+A runner in the guest (`spike/apps/wdrun.py`, a service of the user) lists the programs
+from their `.desktop` files, starts them in a session that looks like Ubuntu's to them
+(session bus, desktop name, themes), and passes notifications on. On the Mac, each
+program gets a small launcher app that stands for it in the Dock, and the keyboard layout
+of the Mac goes to the guest as an xkb keymap.
 
-- Forwarding the Wayland protocol itself to the Mac (waypipe, or the virtio-gpu
-  "cross-domain" context that ChromeOS uses with its `sommelier`). The Mac side then has to
-  be a complete Wayland compositor. More work on the Mac, less in the guest.
-- Keeping GNOME and showing each of its windows separately, as WSLg does with Weston and
-  RDP. Heavy, and the window manager stays in the guest.
-- X11 only (Xpra, XQuartz). Leaves out Wayland programs and the GPU.
+**Other ways that were considered:** forwarding the Wayland protocol to the Mac (waypipe,
+or the virtio-gpu "cross-domain" context of ChromeOS), which needs a complete compositor
+on the Mac; keeping GNOME and showing each of its windows, as WSLg does; X11 only (Xpra,
+XQuartz), which leaves out Wayland programs and the GPU.
 
-The compositor has to speak Wayland first: X11 is deprecated in Ubuntu 26.04, and Xwayland
-stays only as the wrapper for old programs. Finestra has the same author as Topwork, so its
-code can be used here without licence questions.
+**Done:** windows, menus and pop-ups, resizing from both sides, Retina scale; the text
+clipboard both ways; programs listed in the manager and in the Dock menu; a Dock icon per
+program; launcher apps and Open With; the Mac's keyboard layout; notifications; snaps, also
+from the Linux terminal; switching between desktop and programs while running; setup from
+the app.
 
-**Where it lives.** In this repository, on the same engine. Before the spike, the engine
-(VM, GPU device, guest channel, image preparation) becomes a library target of its own; the
-manager is one front end and the spike a second, small one. Whether the result ships as an
-option of Topwork or as a second app is decided after the spike. The desktop integration
-work above goes into the engine and the guest agent, so both front ends get it.
+**Next:**
 
-**The spike, in steps:**
+1. Program support in the base image, so that a new virtual machine has it from the
+   start, with no SSH key, no build in the guest and no button.
+2. Ubuntu 24.04, which has not been tried.
+3. Each program as an app of its own to macOS: its name in the menu bar, its own entry in
+   Mission Control and Cmd-Tab. Today every Linux window of a machine belongs to one
+   process, "Topwork VM".
+4. Drag and drop between Mac and Linux windows, which the compositor makes possible (see
+   "Drag and drop of files" above).
+5. Input methods that compose text.
+6. A person in front of the screen for what was only checked by script: other keyboard
+   layouts and dead keys, opening files from the Finder, notifications, sound.
+7. The engine (VM, GPU device, guest channel, image preparation) as a library target of
+   its own.
 
-0. Split the engine into its own library target, with no change in behaviour. Not done
-   yet: step 1 was built inside the VM process, behind `--apps`, to get an answer sooner.
-1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
-   vsock, with pointer and keyboard. **Done.**
-2. Replace the pixels with the resource number, so a GPU program draws straight to the
-   Mac window. **Done, and the answer is yes.** At 60 frames a second the guest's
-   processor use fell from 172% to 6% in a 3D test and from 39% to 3% when scrolling
-   text, and the guest sends 2 kB/s instead of 12 to 16 MB/s. Programs keep OpenGL
-   (glmark2 scores 1567 against 150).
-3. Menus and pop-ups as child windows, resizing from both sides, Retina scale. **Done**,
-   with subsurfaces as well, which Firefox needs.
-4. Clipboard and drag and drop. **Text clipboard done, both ways.** No drag and drop.
-
-Steps 1 to 4 were checked from pictures of the windows and scripted input, with the
-Mac's screen locked: **nobody has looked at them on a screen yet.** Calculator, Text
-Editor and Firefox run, also all three at once. "Spike: Linux programs as Mac windows"
-in NOTES.md has the commands to try it, the measurements and the list of gaps. The
-compositor changes are a patch in `spike/apps/`; Finestra itself is untouched.
-
-The frames no longer leave the GPU on the Mac either (NOTES.md, "Frames stay on the
-GPU"). That change is in the desktop's display too, where it halves the app's processor
-use at 60 frames a second, and it also needs a look on a real screen.
-
-**Decided:** one app. The programs are a second way to use a virtual machine, next to its desktop.
-The manager lists a machine's programs with their icons, a click opens one (starting the machine without
-its desktop window if needed), and each can get a small launcher app in `~/Applications/Topwork`.
-
-A running machine switches between the two at any time: Show Desktop and Hide Desktop in the manager
-and in Topwork's Dock menu. Each open program has its own icon in the Dock.
-
-Files can be opened with a Linux program from the Finder (Open With, or dropped on a launcher), and the
-programs' notifications appear as Mac notifications.
-
-**Next:** a person in front of the screen; a Dock icon per running program; drag and drop; a guest session without GNOME; then step 0.
-
-**Questions the spike has to answer:**
-
-- Can the compositor get a usable resource number for every buffer a program submits, on
-  the stock kernels of 24.04 and 26.04?
-- Title bars: GTK programs draw their own, others expect one. Which windows get a Mac
-  title bar?
-- What does a program need from a session with no GNOME: session bus, portals, settings,
-  themes, fonts, keyboard layout, input methods?
-- How are programs found and started (their `.desktop` files), and do they appear in the
-  Dock?
-- One VM for all programs, started on demand and stopped when the last window closes?
+The two general fixes found in `wdcomp` on the way are open as pull requests at Finestra;
+the GPU changes stay a patch here. NOTES.md has the measurements and the findings.
 
 ### Not feasible right now
 
@@ -386,6 +358,11 @@ Aids for development and for testing without a screen:
 | Command | Effect |
 | --- | --- |
 | `<binary> --create <name> [--release=noble\|resolute] [--password-stdin] [folder]` | Creates an instance like the New sheet does. `--password-stdin` reads the `ubuntu` password as one line from standard input; without it the app generates one |
+| `<binary> --programs-setup <name>` | Gives a running instance its program support, like the manager's Set Up Programs |
+| `<binary> --apps <name> list` | Lists the Linux programs of a running instance: name, command, icon, kinds of file |
+| `<binary> --apps <name> start <program's name>` | Opens a program as the manager does, starting the instance if needed |
+| `<binary> --apps <name> desktop\|hidedesktop` | Shows or hides the desktop window of a running instance |
+| `<binary> --apps <name> launchers` | Makes the launcher apps of all programs, like Add All to Applications |
 | `<binary> --snapshot manager\|new\|<instance> <png>` | Renders a manager screen to a file |
 | `<binary> --convert-qcow2 <image> <raw>` | Runs the built-in qcow2 converter |
 | `kill -USR1 <VM pid>` | Writes the current frame to `frame.png` in the instance directory (GPU device only) |
@@ -508,6 +485,11 @@ instance directory.
 | `Sources/Topwork/QCOW2.swift` | qcow2 to raw conversion |
 | `Sources/Topwork/VMWindow.swift` | Window, `VZVirtualMachineView`, VM lifecycle |
 | `Sources/Topwork/CustomGPU.swift` | Prototype virtio-gpu device (2D and virgl) on the macOS 27 custom Virtio device API |
+| `Sources/Topwork/AppWindows.swift` | Linux programs as Mac windows: the connection to the guest's compositor, one window per Linux window, input, clipboard, requests from launchers and the manager |
+| `Sources/Topwork/Programs.swift` | The list of a machine's programs in the manager, launcher apps and their icons, the setup of program support |
+| `Sources/Topwork/MacKeymap.swift` | The Mac's keyboard layout as an xkb keymap |
+| `Sources/TopworkLauncher/` | The small app that stands for one Linux program in the Dock |
+| `spike/apps/` | The guest side of the programs: the runner (`wdrun.py`), notifications (`wdnotify.py`), the patch for Finestra's `wdcomp` and `install.sh` |
 | `Sources/CVirgl/` | C layer around virglrenderer and Apple's OpenGL, used by the prototype device |
 | `Sources/Topwork/GuestChannel.swift` | vsock listener for the guest agent (`ping` and `pong`) |
 | `Sources/Topwork/main.swift` | Manager or VM mode, app delegates and menus |
@@ -519,7 +501,7 @@ instance directory.
 | `guest/install-agent.sh` | Installs or updates the agent in an existing VM |
 | `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
 | `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |
-| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |
+| `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `apps-setup.sh`, which installs the program support and travels in the app; `build-virglrenderer.sh`; `make-icon.swift` |
 | `patches/` | Changes to virglrenderer needed on Apple's OpenGL |
 | `Resources/` | `Info.plist` of the app and of the VM helper, the icon, and the `com.apple.security.virtualization` entitlement |
 | `LICENSE`, `THIRD-PARTY-NOTICES.md`, `licenses/` | Licence of the app, and the licences of the software inside the bundle |

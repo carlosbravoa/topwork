@@ -132,8 +132,102 @@ or the `portForwards` key of the VM's `config.json` (see "Instance state").
 
 ## Roadmap
 
-Nothing here is started. The list is in three parts: what cannot be done today, what is
-worth trying next, and smaller gaps.
+The list is in five parts: the plan for the next session, an exploration that runs beside
+it, what cannot be done today, what is worth trying later, and smaller gaps.
+
+### Next: desktop integration
+
+In this order. Each item ends with a test on `check2404` and `check2604`.
+
+1. **A password the user chooses.** Today the app generates the `ubuntu` password, writes
+   it in clear text to `guest-password` and to `seed.iso`, and the manager copies it to the
+   clipboard.
+   - The New sheet asks for a password (twice), with "Generate" as the other choice.
+   - Only a SHA-512 crypt hash goes into `seed.iso` (cloud-init's `hashed_passwd`). macOS's
+     `crypt()` cannot make that hash, so it is computed in the app with CryptoKit.
+   - A password the user typed is not stored on the Mac at all, and such a VM has no "Copy
+     to Clipboard" row. Existing VMs keep working as they are.
+2. **Sleep, wake and the rest of the VM's life.** The pause on sleep and resume on wake
+   were added after a hang but never ran through a real sleep.
+   - Close the lid with a VM running, for a minute and for a night. Needs someone at the
+     Mac. Check the log lines, the guest, sound, the network, shared folders and forwarded
+     ports afterwards.
+   - The guest clock falls behind by the length of the pause. The guest agent runs as a
+     system service, so the app can send the time on resume and the agent can set it.
+   - Quitting the app, logging out or shutting down the Mac with VMs running: ask the guest
+     to shut down and wait, instead of cutting its power.
+   - "Shut Down Guest" sometimes times out with a user logged in to GNOME. Find the cause
+     (the suspect is GNOME's own confirmation), and send the request through the agent if
+     the power button is not enough.
+   - Moving the window between a Retina and a plain display, and unplugging a display.
+3. **Drag and drop of files.**
+   - Stage 1, Mac to Ubuntu: dropping files on the VM window sends them over the guest
+     channel to `~/Downloads` and shows a notification in Ubuntu.
+   - Stage 2: the drop lands on the program under the pointer. The agent's session part
+     already owns the clipboard through Xwayland; the same route can start an X11 drag,
+     which GNOME passes on to Wayland programs. Not tried yet.
+   - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
+     to be told where the window ends. To be designed after stage 2, and it may be easier
+     in the desktop-less mode below, where the app's own compositor sees every drag.
+4. **USB pass-through.** macOS 27 has a public API for exactly this:
+   `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
+   devices listed by the new AccessoryAccess framework.
+   - First, a short test: AccessoryAccess needs the entitlement
+     `com.apple.developer.accessory-access.usb`. Entitlements of that family normally need
+     a provisioning profile from a paid developer account, and the app is signed ad hoc.
+     If macOS refuses it, this item waits for a Developer ID (see below).
+   - If it is accepted: add a USB controller to the VM, a "USB" menu in the VM window
+     listing the Mac's devices, attach and detach while running, and handle unplugging.
+   - Test with a USB stick, a serial adapter and a webcam.
+
+### Exploration: Linux programs as Mac windows, without the desktop
+
+The goal: start a Linux program from the Mac and get its windows as Mac windows, with no
+GNOME desktop in between. To run beside the work above, as a spike of its own; nothing of
+it goes into the app until the questions below have answers.
+
+**The approach to try first** is the one [Finestra](https://github.com/carlosbravoa/finestra)
+uses for the browser: a small headless Wayland compositor in the guest, to which the
+programs connect, and which hands each window to the other side. Finestra's `wdcomp`
+already speaks the Wayland protocols, runs Xwayland for X11 programs and returns input.
+Here the other side is the Mac: one `NSWindow` per Linux window.
+
+What Topwork can add is the transport. `wdcomp` makes programs draw without the GPU and
+sends compressed pixels. Topwork owns the guest's GPU device, so the compositor can take
+the program's GPU buffer, ask the kernel for its virtio-gpu resource number, and send only
+that number over the guest channel; the app already holds that resource as a texture and
+can show it in the window with no copy. Programs keep OpenGL and Vulkan.
+
+**Other ways, for comparison:**
+
+- Forwarding the Wayland protocol itself to the Mac (waypipe, or the virtio-gpu
+  "cross-domain" context that ChromeOS uses with its `sommelier`). The Mac side then has to
+  be a complete Wayland compositor. More work on the Mac, less in the guest.
+- Keeping GNOME and showing each of its windows separately, as WSLg does with Weston and
+  RDP. Heavy, and the window manager stays in the guest.
+- X11 only (Xpra, XQuartz). Leaves out Wayland programs and the GPU.
+
+**The spike, in steps:**
+
+1. Run `wdcomp` in a VM as it is and show one program in one Mac window, pixels over
+   vsock, with pointer and keyboard. This tests the window and input model, not speed.
+2. Replace the pixels with the resource number, so a GPU program draws straight to the
+   Mac window. This is the step that decides whether the approach is worth it.
+3. Menus and pop-ups as child windows, resizing from both sides, Retina scale.
+4. Clipboard and drag and drop, which the compositor sees directly.
+
+**Questions the spike has to answer:**
+
+- Can the compositor get a usable resource number for every buffer a program submits, on
+  the stock kernels of 24.04 and 26.04?
+- Title bars: GTK programs draw their own, others expect one. Which windows get a Mac
+  title bar?
+- What does a program need from a session with no GNOME: session bus, portals, settings,
+  themes, fonts, keyboard layout, input methods?
+- How are programs found and started (their `.desktop` files), and do they appear in the
+  Dock?
+- One VM for all programs, started on demand and stopped when the last window closes?
+- Finestra has its own licence terms; Topwork is GPL-3.0. Which parts can be shared?
 
 ### Not feasible right now
 
@@ -176,10 +270,7 @@ worth trying next, and smaller gaps.
 - The manager's buttons for adding and removing a forwarded port were not clicked by hand;
   forwarding was tested through the config file and `--forward`.
 - VMs created with 0.1.0 keep their old guest agent until it is updated by hand (see "Port
-  forwarding"). The app could offer the update.
-- The guest password is stored in clear text in the instance directory (mode 0600). The
-  Keychain would be the place for it.
-- "Shut Down Guest" sometimes times out and the app then forces the stop (see NOTES.md).
+  forwarding"). The app could offer the update; the work above changes the agent again.
 
 ## Building
 

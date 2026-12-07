@@ -168,11 +168,12 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
 3. **USB pass-through.** macOS 27 has a public API for exactly this:
    `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
    devices listed by the new AccessoryAccess framework.
-   - First, a short test: AccessoryAccess needs the entitlement
-     `com.apple.developer.accessory-access.usb`. Entitlements of that family normally need
-     a provisioning profile from a paid developer account, and the app is signed ad hoc.
-     If macOS refuses it, this item waits for a Developer ID (see below).
-   - If it is accepted: add a USB controller to the VM, a "USB" menu in the VM window
+   - Tested: macOS kills a program that is signed ad hoc and carries the entitlement
+     `com.apple.developer.accessory-access.usb` (it ends with signal 9 at launch). So USB
+     needs the app signed with a certificate of a paid developer account and a
+     provisioning profile that grants this entitlement. Whether Apple grants it to every
+     account or only on request is not known yet.
+   - With that in place: add a USB controller to the VM, a "USB" menu in the VM window
      listing the Mac's devices, attach and detach while running, and handle unplugging.
    - Test with a USB stick, a serial adapter and a webcam.
 

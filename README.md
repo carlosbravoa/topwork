@@ -159,9 +159,12 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
    - Stage 1, Mac to Ubuntu: done. Dropped files go to `~/Downloads` and Ubuntu shows a
      notification. The copying was tested with `--send`; a drop with the mouse on the
      window was not, and neither was the notification seen.
-   - Stage 2: the drop lands on the program under the pointer. The agent's session part
-     already owns the clipboard through Xwayland; the same route can start an X11 drag,
-     which GNOME passes on to Wayland programs. Not tried yet.
+   - Stage 2, the drop lands on the program under the pointer: probably not possible on
+     the GNOME desktop. Thought through, not tried: while something is dragged on the Mac,
+     the VM's view gets no pointer events, so Ubuntu's pointer does not follow; and a drag
+     started by a helper through Xwayland needs a real pressed button, which a helper
+     cannot fake for Wayland programs. A compositor of our own sees and decides both, so
+     this moves to the desktop-less mode below.
    - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
      to be told where the window ends. To be designed after stage 2, and it may be easier
      in the desktop-less mode below, where the app's own compositor sees every drag.

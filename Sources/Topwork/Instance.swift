@@ -59,6 +59,11 @@ struct InstanceSettings: Codable {
     /// false: one guest pixel per point, stretched by the host. Softer, but a quarter of the
     /// pixels to render and no help needed from the guest.
     var retina = true
+    /// Lets the guest record from the Mac's microphone. On unless the user turns it off, so
+    /// that a program in Ubuntu that records just works. The app asks macOS for the
+    /// permission when the VM starts; left to itself, macOS would ask the first time Ubuntu
+    /// opens the device, which can be at any moment, even while it shuts down.
+    var microphone = true
     /// OpenGL acceleration for the guest, through the app's own GPU device and virglrenderer.
     /// Needs macOS 27. Chosen when the instance is created: the guest is then set up to use
     /// that device as its display (kernel parameter `video=Virtual-1:d`).
@@ -100,6 +105,7 @@ struct InstanceSettings: Codable {
         portForwards = try c.decodeIfPresent([PortForward].self, forKey: .portForwards) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
+        microphone = try c.decodeIfPresent(Bool.self, forKey: .microphone) ?? microphone
         gpuAcceleration =
             try c.decodeIfPresent(Bool.self, forKey: .gpuAcceleration) ?? gpuAcceleration
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU

@@ -64,9 +64,13 @@ enum VMConfig {
         let sound = VZVirtioSoundDeviceConfiguration()
         let output = VZVirtioSoundDeviceOutputStreamConfiguration()
         output.sink = VZHostAudioOutputStreamSink()
-        let input = VZVirtioSoundDeviceInputStreamConfiguration()
-        input.source = VZHostAudioInputStreamSource()
-        sound.streams = [output, input]
+        sound.streams = [output]
+        // Only on request: the input stream is what makes macOS ask for the microphone.
+        if settings.microphone {
+            let input = VZVirtioSoundDeviceInputStreamConfiguration()
+            input.source = VZHostAudioInputStreamSource()
+            sound.streams.append(input)
+        }
         config.audioDevices = [sound]
 
         // Clipboard, through the SPICE agent port

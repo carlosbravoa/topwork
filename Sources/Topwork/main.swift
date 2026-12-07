@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Virtualization
 
@@ -133,8 +134,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         }
                     }
                 }
+                // Ask for the microphone now, at a moment the user expects, and not whenever
+                // Ubuntu first opens the device. Without the permission the guest gets none.
+                var configured = instance
+                if configured.settings.microphone {
+                    let allowed: Bool
+                    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                    case .authorized: allowed = true
+                    case .notDetermined: allowed = await AVCaptureDevice.requestAccess(for: .audio)
+                    default: allowed = false
+                    }
+                    if !allowed {
+                        log("No permission for the microphone: the guest gets no microphone")
+                        configured.settings.microphone = false
+                    }
+                }
                 vmWindow.start(
-                    with: try VMConfig.build(for: instance, customDevices: customDevices),
+                    with: try VMConfig.build(for: configured, customDevices: customDevices),
                     retina: instance.settings.retina)
             } catch {
                 log("Error: \(error.localizedDescription)")

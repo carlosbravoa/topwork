@@ -18,6 +18,7 @@ struct VMItem: Identifiable, Equatable {
             && a.instance.settings.summary == b.instance.settings.summary
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
             && a.instance.settings.portForwards == b.instance.settings.portForwards
+            && a.instance.settings.microphone == b.instance.settings.microphone
     }
 }
 
@@ -460,6 +461,12 @@ private struct VMDetail: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
 
+            Section("Sound") {
+                Toggle("Let Ubuntu use the microphone", isOn: binding(\.microphone))
+                Text("Ubuntu always plays sound through the Mac. With the microphone on, macOS asks once for permission when a virtual machine starts. Changes apply the next time the virtual machine starts.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("Display") {
                 LabeledContent(
                     "Graphics",
@@ -633,6 +640,11 @@ struct NewVMSheet: View {
                     )
                     .font(.caption).foregroundStyle(.secondary)
                 }
+                Section("Sound") {
+                    Toggle("Let Ubuntu use the microphone", isOn: $model.draft.microphone)
+                    Text("Can be changed later.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Section("Shared Folders") {
                     ForEach(settings.sharedFolders, id: \.self) { folder in
                         HStack {
@@ -657,7 +669,7 @@ struct NewVMSheet: View {
                 }
                 Section {
                     Toggle("Start it now", isOn: $model.draftStartNow)
-                    Text("The first start downloads Ubuntu (about 600 MB) and installs the desktop. That takes several minutes.")
+                    Text("The first virtual machine of an Ubuntu release downloads Ubuntu and installs the desktop, which takes about a quarter of an hour. Later ones start in under a minute.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

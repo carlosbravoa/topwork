@@ -97,6 +97,11 @@ Opening the app shows the list of virtual machines.
 - **Files from the Mac**: drop files or folders on a VM's window and they are copied to the
   Downloads folder in Ubuntu, which shows a notification. Someone has to be logged in to
   Ubuntu. From a terminal: `Topwork --send <vm> <file or folder>…`.
+- **Sound**: Ubuntu plays through the Mac and can record from its microphone. macOS asks
+  for the microphone permission once, when a virtual machine starts (in 0.2.0 the question
+  came whenever Ubuntu first opened the device, which could be during a shutdown). If you
+  refuse, Ubuntu gets no microphone. "Let Ubuntu use the microphone" (`"microphone": false`)
+  turns it off for one virtual machine.
 - **Resources**: CPUs, memory and disk size. Changes apply at the next start; the disk can
   only grow.
 - **Shared Folders**: add or remove folders of the Mac. They appear in the guest under
@@ -263,8 +268,11 @@ work above goes into the engine and the guest agent, so both front ends get it.
   or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
   proposed pocket.
 - **Launching without the macOS warning.** The app is signed ad hoc. Removing the "Open
-  Anyway" step needs a Developer ID and notarization, which need a paid Apple developer
-  account.
+  Anyway" step needs a "Developer ID Application" certificate and notarization. The
+  developer account exists now and an "Apple Development" certificate is valid on the
+  development Mac (after Apple's G3 intermediate certificate was added to the keychain),
+  but that kind is for development, not for distribution, and the build does not use any
+  certificate yet.
 
 ### To explore later
 

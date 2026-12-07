@@ -969,14 +969,44 @@ VM helper process, which includes the GPU device and the windows):
 | same | GPU | 60 | 2 kB/s | 3% | 37% |
 | glmark2 `shading`, 1600x1000 px | CPU | 59 | 16 MB/s | 172% (program 104, wdcomp 69) | 40% |
 | same | GPU | 60 | 2 kB/s | 6% | 45% |
+| Text editor as above | GPU, no read-back | 60 | 2 kB/s | 3% | 11% |
 
 glmark2's own score, which counts frames drawn and not frames shown: 150 on the CPU path
 (llvmpipe), 1567 on the GPU path (`virgl (Apple M5)`). So the answer to the roadmap's
 step 2 is yes: the resource number is enough, programs keep OpenGL, and the guest's work
-for showing a window falls to almost nothing. The host's cost did not fall: it is the
-read-back of the whole window from the GPU into memory for every frame, which the desktop
-display also pays. Showing the texture without the read-back (an `IOSurface` shared
-between Apple's OpenGL and Core Animation) is the next gain, for the desktop too.
+for showing a window falls to almost nothing.
+
+The host's cost in that table is the read-back of the whole window from the GPU into
+memory for every frame. That is gone too, see "Frames stay on the GPU" below: with it the
+text test costs the host 11% instead of 37%. (The glmark2 test stays near 40%, because the
+program draws 1500 frames a second whatever is shown; that is the cost of its drawing.)
+
+## Frames stay on the GPU
+
+Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into
+memory (`glReadPixels`), the pointer drawn over it with Core Graphics, and the result
+given to the window as a `CGImage`, which Core Animation sent back to the GPU. Every
+pointer movement did the same for the whole frame.
+
+Now (`vg_copy_resource_to_surface`, `CustomGPU.copyScanoutToSurface`) the frame is copied
+on the GPU, with `glBlitFramebuffer`, into an `IOSurface` bound as a rectangle texture
+(`CGLTexImageIOSurface2D`), and the window's layer shows that surface. Three surfaces are
+used in turn, so the one on screen is not drawn into. The surfaces are tagged sRGB. The
+guest's pointer is a layer of its own above the frame (`GuestDisplayLayers`), placed from
+the cursor commands; moving it costs no frame. The 2D mode (no acceleration) is unchanged.
+
+Measured on the GNOME desktop of `check2604` at 2560x1600, glmark2 `shading` in a window,
+60 frames a second: the VM process used 71% of a processor before and 36% after. The
+Linux windows of the `--apps` spike use the same copy.
+
+Checked without a screen: `kill -USR1` writes `frame.png` (the surface, copied to memory)
+and now also `frame-view.png` (the view as AppKit draws it, with the pointer layer). The
+desktop is the right way up with the right colours, and a pointer moved inside the guest
+with a virtual mouse (uinput) appears where the guest says it is. **Not checked: how it
+looks on a real screen**, in particular tearing, since nothing waits for the copy to
+finish before Core Animation shows the surface. `TOPWORK_READBACK=1` in the VM process's
+environment brings the old path back, and `TOPWORK_APPS_READBACK=1` does so for the
+spike's windows.
 
 **What works** (all on `check2604`, Ubuntu 26.04):
 

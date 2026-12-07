@@ -26,6 +26,7 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
     private var resizeDebounce: Timer?
     /// The app's own GPU device and the view that shows it, when that is the display.
     private var customGPU: AnyObject?
+    private var customDisplayLayers: AnyObject?
     private var customFrameView: NSView?
     private var customResizeDebounce: Timer?
     let guestChannel = GuestChannel()
@@ -150,15 +151,25 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         // whole first boot, the framework's display underneath has the console.
         frameView.isHidden = true
         gpu.onGuestActive = { [weak frameView] in frameView?.isHidden = false }
-        gpu.onFrame = { [weak frameView] image in
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            frameView?.layer?.contents = image
-            CATransaction.commit()
-        }
+        let layers = GuestDisplayLayers(view: frameView)
+        customDisplayLayers = layers
+        gpu.onFrame = { layers.show($0, width: $1, height: $2) }
+        gpu.onPointer = { layers.showPointer($0, x: $1, y: $2) }
+    }
+
+    /// The custom display as AppKit draws it, pointer layer included. A debugging aid for
+    /// when the screen cannot be looked at.
+    func saveCustomViewPicture(to url: URL) -> Bool {
+        guard let view = customFrameView, !view.isHidden,
+            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { return false }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: url)) != nil
     }
 
     @objc private func customViewFrameChanged(_ notification: Notification) {
+        if #available(macOS 27.0, *) { (customDisplayLayers as? GuestDisplayLayers)?.layout() }
         // A live resize sends a stream of changes. Tell the guest once it settles.
         customResizeDebounce?.invalidate()
         customResizeDebounce = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) {

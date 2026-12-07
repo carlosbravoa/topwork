@@ -1,5 +1,7 @@
 import AppKit
 import CVirgl
+import CoreVideo
+import IOSurface
 import Virtualization
 
 /// Prototype: a virtio-gpu device implemented by this app instead of by the framework.
@@ -25,8 +27,13 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     /// The size the guest is told the display has. Changed with `setDisplaySize`.
     private(set) var width: Int
     private(set) var height: Int
-    /// Called on the main queue with each new frame.
-    var onFrame: ((CGImage) -> Void)?
+    /// Called on the main queue with each new frame: something a layer can show (a `CGImage`
+    /// or an `IOSurface`) and its size in pixels.
+    var onFrame: ((Any, Int, Int) -> Void)?
+    /// Called on the main queue when the guest's pointer changes or moves, in accelerated
+    /// mode: its picture (nil when hidden) and where its top-left corner is, in frame
+    /// pixels. In the other modes the pointer is drawn into the frame.
+    var onPointer: ((CGImage?, Int, Int) -> Void)?
     /// Called on the main queue, once, when the guest's desktop starts drawing on this device.
     /// Until then the picture worth showing is on the framework's display: the firmware, and
     /// on the first boot the text console of the install.
@@ -46,7 +53,13 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     private var lastReport = Date()
     private let frameLock = NSLock()
     private var framePending = false
-    private var lastFrame: CGImage?
+    private var lastFrame: Any?
+    /// Frames stay on the GPU: each is copied there into one of these surfaces, taken in
+    /// turn so that the one on screen is not drawn into. `TOPWORK_READBACK=1` goes back to
+    /// reading every frame into memory.
+    private var frameSurfaces: [IOSurface] = []
+    private var frameSurfaceNext = 0
+    private let readsBack = ProcessInfo.processInfo.environment["TOPWORK_READBACK"] != nil
 
     // Accelerated mode
     private(set) var accelerated: Bool
@@ -96,11 +109,20 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     /// Writes the most recent frame as a PNG. A debugging aid: it works with the screen
     /// locked, when the window itself cannot be captured. Main queue only.
     func saveLastFrame(to url: URL) -> Bool {
-        guard let lastFrame,
+        let image: CGImage
+        if let surface = lastFrame as? IOSurface {
+            guard let copy = Self.makeImage(surface) else { return false }
+            image = copy
+        } else if let lastFrame, CFGetTypeID(lastFrame as CFTypeRef) == CGImage.typeID {
+            image = lastFrame as! CGImage
+        } else {
+            return false
+        }
+        guard
             let destination = CGImageDestinationCreateWithURL(
                 url as CFURL, "public.png" as CFString, 1, nil)
         else { return false }
-        CGImageDestinationAddImage(destination, lastFrame, nil)
+        CGImageDestinationAddImage(destination, image, nil)
         return CGImageDestinationFinalize(destination)
     }
 
@@ -604,12 +626,12 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             cursor.hotX = Int(request.loadLE(UInt32.self, at: 44))
             cursor.hotY = request.count >= 52 ? Int(request.loadLE(UInt32.self, at: 48)) : 0
             cursor.image = acceleratedCursorImage(cursor.resource)
-            present()
+            if readsBack { present() } else { presentPointer() }
 
         case Command.moveCursor where request.count >= 36:
             cursor.x = Int(request.loadLE(UInt32.self, at: 28))
             cursor.y = Int(request.loadLE(UInt32.self, at: 32))
-            present()
+            if readsBack { present() } else { presentPointer() }
 
         default:
             status = Response.errUnspec
@@ -851,6 +873,27 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         frameLock.unlock()
         guard !busy else { return }
 
+        if accelerated, !readsBack {
+            let surface = copyScanoutToSurface()
+            let active = driverIsLinux
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let surface {
+                    if active, !self.guestActiveReported {
+                        self.guestActiveReported = true
+                        log("Custom GPU: the guest desktop is drawing on this device; showing it")
+                        self.onGuestActive?()
+                    }
+                    self.lastFrame = surface
+                    self.onFrame?(surface, surface.width, surface.height)
+                }
+                self.frameLock.lock()
+                self.framePending = false
+                self.frameLock.unlock()
+            }
+            return
+        }
+
         guard
             var image = accelerated
                 ? acceleratedImage(scanoutResource)
@@ -873,11 +916,60 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
                 self.onGuestActive?()
             }
             self.lastFrame = image
-            self.onFrame?(image)
+            self.onFrame?(image, image.width, image.height)
             self.frameLock.lock()
             self.framePending = false
             self.frameLock.unlock()
         }
+    }
+
+    /// The scanout copied on the GPU into the next surface of the pool. Render thread.
+    private func copyScanoutToSurface() -> IOSurface? {
+        guard let size = sizes[scanoutResource], size.width > 0, size.height > 0 else { return nil }
+        if frameSurfaces.first?.width != size.width || frameSurfaces.first?.height != size.height {
+            frameSurfaces = (0..<3).compactMap { _ in
+                let surface = IOSurface(properties: [
+                    .width: size.width, .height: size.height, .bytesPerElement: 4,
+                    .pixelFormat: kCVPixelFormatType_32BGRA,
+                ])
+                // What the guest draws is sRGB; said outright so that every display shows
+                // the same colours.
+                if let surface, let space = CGColorSpace(name: CGColorSpace.sRGB)?.copyPropertyList() {
+                    IOSurfaceSetValue(unsafeBitCast(surface, to: IOSurfaceRef.self), kIOSurfaceColorSpace, space)
+                }
+                return surface
+            }
+            frameSurfaceNext = 0
+        }
+        guard !frameSurfaces.isEmpty else { return nil }
+        frameSurfaceNext = (frameSurfaceNext + 1) % frameSurfaces.count
+        let surface = frameSurfaces[frameSurfaceNext]
+        let result = vg_copy_resource_to_surface(
+            scanoutResource, Unmanaged.passUnretained(surface).toOpaque(), 0, 0,
+            UInt32(size.width), UInt32(size.height))
+        return result == 0 ? surface : nil
+    }
+
+    /// The pointer goes to the window on its own: moving it costs no frame.
+    private func presentPointer() {
+        let image = cursor.image
+        let x = cursor.x - cursor.hotX, y = cursor.y - cursor.hotY
+        DispatchQueue.main.async { [weak self] in self?.onPointer?(image, x, y) }
+    }
+
+    /// A copy in memory of a frame surface, for the debugging dump.
+    static func makeImage(_ surface: IOSurface) -> CGImage? {
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let data = Data(bytes: surface.baseAddress, count: surface.bytesPerRow * surface.height)
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: surface.width, height: surface.height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: surface.bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGBitmapInfo.byteOrder32Little.rawValue
+                    | CGImageAlphaInfo.noneSkipFirst.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
     private func compose(_ frame: CGImage, pointer: CGImage) -> CGImage? {
@@ -1000,6 +1092,67 @@ private final class Resource {
     }
 }
 
+// MARK: Showing frames
+
+/// Puts the frames of the custom GPU in a view's layer, scaled to fit, and the guest's
+/// pointer in a layer above them. Main queue only.
+@available(macOS 27.0, *)
+final class GuestDisplayLayers {
+    private weak var view: NSView?
+    private let pointerLayer = CALayer()
+    private var frameSize = CGSize.zero
+    private var pointerOrigin = CGPoint.zero
+    private var pointerSize = CGSize.zero
+
+    /// The view must be layer-backed already, with `contentsGravity` `.resizeAspect`.
+    init(view: NSView) {
+        self.view = view
+        pointerLayer.contentsGravity = .resize
+        pointerLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        view.layer?.addSublayer(pointerLayer)
+    }
+
+    func show(_ contents: Any, width: Int, height: Int) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view?.layer?.contents = contents
+        CATransaction.commit()
+        let size = CGSize(width: width, height: height)
+        if size != frameSize {
+            frameSize = size
+            layout()
+        }
+    }
+
+    func showPointer(_ image: CGImage?, x: Int, y: Int) {
+        if ProcessInfo.processInfo.environment["TOPWORK_POINTER_DEBUG"] != nil {
+            log("Custom GPU: pointer \(image.map { "\($0.width)x\($0.height)" } ?? "hidden") at \(x),\(y)")
+        }
+        pointerLayer.contents = image
+        pointerOrigin = CGPoint(x: x, y: y)
+        pointerSize = image.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
+        layout()
+    }
+
+    /// Places the pointer over the frame as the view scales it. Call when the view's size
+    /// changes.
+    func layout() {
+        guard let view, let layer = view.layer, frameSize.width > 0, frameSize.height > 0 else { return }
+        let bounds = view.bounds
+        let scale = min(bounds.width / frameSize.width, bounds.height / frameSize.height)
+        let left = (bounds.width - frameSize.width * scale) / 2
+        let top = (bounds.height - frameSize.height * scale) / 2
+        let width = pointerSize.width * scale, height = pointerSize.height * scale
+        let fromTop = top + pointerOrigin.y * scale
+        // The frame's rows count downward; the layer may count either way.
+        let y = layer.contentsAreFlipped() ? fromTop : bounds.height - fromTop - height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pointerLayer.frame = CGRect(x: left + pointerOrigin.x * scale, y: y, width: width, height: height)
+        CATransaction.commit()
+    }
+}
+
 // MARK: Window
 
 /// A plain window that shows the frames of the custom GPU. It takes no input.
@@ -1020,12 +1173,9 @@ final class CustomGPUWindow {
         view.layer?.backgroundColor = NSColor.black.cgColor
         view.layer?.contentsGravity = .resizeAspect
         window.contentView = view
-        gpu.onFrame = { [weak self] image in
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            self?.view.layer?.contents = image
-            CATransaction.commit()
-        }
+        let layers = GuestDisplayLayers(view: view)
+        gpu.onFrame = { layers.show($0, width: $1, height: $2) }
+        gpu.onPointer = { layers.showPointer($0, x: $1, y: $2) }
     }
 
     func show() {

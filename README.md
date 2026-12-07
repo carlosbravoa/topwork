@@ -251,9 +251,11 @@ Editor and Firefox run, also all three at once. "Spike: Linux programs as Mac wi
 in NOTES.md has the commands to try it, the measurements and the list of gaps. The
 compositor changes are a patch in `spike/apps/`; Finestra itself is untouched.
 
-**Next for the spike:** a person in front of the screen; show the GPU texture without
-reading it back (the host's cost, about 40% of a processor at 60 frames a second, is now
-the largest); keyboard layouts; drag and drop; icons and the Dock; a guest session
+The frames no longer leave the GPU on the Mac either (NOTES.md, "Frames stay on the
+GPU"). That change is in the desktop's display too, where it halves the app's processor
+use at 60 frames a second, and it also needs a look on a real screen.
+
+**Next for the spike:** a person in front of the screen; keyboard layouts; drag and drop; icons and the Dock; a guest session
 without GNOME; Ubuntu 24.04; then step 0 and the decision on one app or two.
 
 **Questions the spike has to answer:**

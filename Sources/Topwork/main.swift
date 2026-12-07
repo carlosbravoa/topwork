@@ -78,10 +78,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         let frameURL = instance.directory.appendingPathComponent("frame.png")
                         signal(SIGUSR1, SIG_IGN)
                         let dump = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-                        dump.setEventHandler {
+                        let viewURL = instance.directory.appendingPathComponent("frame-view.png")
+                        dump.setEventHandler { [weak self] in
                             log(gpu.saveLastFrame(to: frameURL)
                                 ? "Custom GPU: frame saved to \(frameURL.path)"
                                 : "Custom GPU: no frame to save")
+                            // The same as the window shows it, with the pointer.
+                            _ = self?.vmWindow.saveCustomViewPicture(to: viewURL)
                         }
                         dump.resume()
                         signalSources.append(dump)

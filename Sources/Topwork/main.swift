@@ -186,6 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let main = NSMenu()
 
         let app = NSMenu()
+        app.addItem(withTitle: "About Topwork", action: #selector(AboutPanel.show(_:)), keyEquivalent: "")
+            .target = AboutPanel.shared
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -287,6 +290,9 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     private func makeMenu() -> NSMenu {
         let main = NSMenu()
         let app = NSMenu()
+        app.addItem(withTitle: "About Topwork", action: #selector(AboutPanel.show(_:)), keyEquivalent: "")
+            .target = AboutPanel.shared
+        app.addItem(.separator())
         app.addItem(withTitle: "Hide", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
         app.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -443,3 +449,31 @@ if let name = arguments.first {
 application.delegate = delegate
 application.setActivationPolicy(.regular)
 application.run()
+
+/// The standard About panel: icon, name, version and build, and where the project lives.
+final class AboutPanel: NSObject {
+    static let shared = AboutPanel()
+
+    /// "0.3.0 (1a2b3c4)": the version, and the commit the app was built from.
+    static var version: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(version) (\(build))"
+    }
+
+    @objc func show(_ sender: Any?) {
+        let credits = NSMutableAttributedString(
+            string: "Ubuntu desktop virtual machines for the Mac.\nFree software under the GPL-3.0.\n",
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
+        let address = "https://github.com/carlosbravoa/topwork"
+        credits.append(NSAttributedString(
+            string: address,
+            attributes: [.font: NSFont.systemFont(ofSize: 11), .link: URL(string: address)!]))
+        let centred = NSMutableParagraphStyle()
+        centred.alignment = .center
+        credits.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: credits.length))
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}

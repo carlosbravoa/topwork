@@ -8,6 +8,8 @@ INSTANCE ?= default
 EPOXY    := /opt/homebrew/opt/libepoxy/lib/libepoxy.0.dylib
 MOLTENVK := /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib
 SIGN     := codesign --force --sign - --timestamp=none
+# The commit the app is built from, shown in its About panel next to the version.
+BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD 2>/dev/null || echo +)
 
 .PHONY: build open run dist ip ssh clean
 
@@ -26,6 +28,7 @@ build: $(VIRGL)
 	mkdir -p $(HELPER)/Contents/MacOS
 	cp .build/$(CONFIG)/$(APP_NAME) $(BIN)
 	cp Resources/Info.plist $(APP)/Contents/Info.plist
+	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_ID)" $(APP)/Contents/Info.plist
 	cp Resources/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	cp -R guest $(APP)/Contents/Resources/guest
 	# The licences of the app and of what it carries travel with it.
@@ -41,6 +44,7 @@ build: $(VIRGL)
 	# The helper is the same program under its own bundle identity.
 	cp $(BIN) $(HELPER)/Contents/MacOS/$(APP_NAME)
 	cp Resources/VM-Info.plist $(HELPER)/Contents/Info.plist
+	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_ID)" $(HELPER)/Contents/Info.plist
 	mkdir -p $(HELPER)/Contents/Resources
 	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	# Vulkan for the guest: virglrenderer loads MoltenVK by name from here.

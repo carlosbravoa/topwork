@@ -853,6 +853,33 @@ Not done: UDP; the Add and remove buttons were not clicked by hand (they call th
 model functions as `--forward` and the config edits above); a client connecting to a
 closed guest port sees the connection close after it opened, not a refusal.
 
+## Desktop base image
+
+Installing the desktop took 10 to 13 minutes on the first boot of every new VM, almost all
+of it apt inside the guest; the cloud image itself was already cached. Now it is done once
+per Ubuntu release.
+
+- `ImagePreparer.desktopBaseImage` converts the cloud image to a 12 GiB raw disk and boots
+  it with `BaseImageBuilder`: a VM with disk, seed, network and a serial console, no
+  display. Its seed (`guest/template-user-data.yaml`) installs the packages, creates no
+  user, empties `/etc/machine-id`, writes `TOPWORK-BASE-OK` to the serial console and powers
+  off. The app looks for that line before it keeps the disk as
+  `<release>-desktop-base-1.raw` in the cache folder. The guest's console is kept beside it.
+- A new VM's disk is a `clonefile` copy of the base image (APFS: made at once, sharing
+  blocks until they change), grown to the size asked for. Its own seed has a new instance
+  id, so cloud-init treats it as a new machine: user, password, keys, host name, files,
+  and the reboot. The packages are already there.
+- If a second VM is created while the base image is being built, it waits for the first.
+- The Vulkan option still installs its kernel on the VM's own first boot.
+
+Measured on 26.04: base image 831 s, 7.3 GB on disk. First clone: login screen about 35 s
+after the VM started; second clone: guest agent up after the reboot 25 s after `--create`.
+Checked on the clones: host name, user and groups, chosen password, SSH key, root file
+system grown to 38 GB, guest agent, different machine ids. 24.04 was not run yet.
+
+The disk size in the New sheet now starts at 20 GB, because a disk cannot be smaller than
+the base image.
+
 ## Files dropped on the window
 
 The VM window is registered for file drags and passes them to `FileSender`, which connects

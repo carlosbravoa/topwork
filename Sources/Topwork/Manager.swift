@@ -286,15 +286,17 @@ struct ManagerView: View {
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 250)
             .safeAreaInset(edge: .bottom) {
-                HStack {
+                VStack(alignment: .leading, spacing: 6) {
                     Button {
                         model.showingNewSheet = true
                     } label: {
                         Label("New Virtual Machine", systemImage: "plus")
                     }
                     .buttonStyle(.borderless)
-                    Spacer()
+                    Text("Topwork \(AboutPanel.version)")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
             }
         } detail: {
@@ -613,7 +615,7 @@ struct NewVMSheet: View {
                     Stepper(value: $model.draft.memoryGiB, in: 2...max(2, Host.memoryGiB)) {
                         LabeledContent("Memory", value: "\(settings.memoryGiB) GB")
                     }
-                    Stepper(value: $model.draft.diskGiB, in: 10...2000, step: 10) {
+                    Stepper(value: $model.draft.diskGiB, in: 20...2000, step: 10) {
                         LabeledContent("Disk", value: "\(settings.diskGiB) GB")
                     }
                 }

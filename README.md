@@ -77,11 +77,17 @@ MoltenVK) are inside the bundle, and qcow2 images are converted by the app itsel
 
 Opening the app shows the list of virtual machines.
 
-- **New** (the + button): name, Ubuntu release, CPUs, memory, disk size, Retina display, GPU
-  acceleration, Vulkan (experimental, see below), and an optional folder of the Mac to share. The first start downloads the
-  Ubuntu arm64 cloud image (24.04: about 600 MB, 26.04: about 900 MB; checksum verified, cached in
-  `~/Library/Caches/Topwork`), then installs the desktop in the guest and reboots.
-  That took 10 to 13 minutes here; the window shows the text console meanwhile.
+- **New** (the + button): name, Ubuntu release, password, CPUs, memory, disk size, Retina
+  display, GPU acceleration, Vulkan (experimental, see below), and an optional folder of the
+  Mac to share. The first virtual machine of an Ubuntu release takes long: the app downloads
+  the Ubuntu arm64 cloud image (24.04: about 600 MB, 26.04: about 900 MB; checksum verified)
+  and installs the desktop into a base image, with no window for that part, only a status
+  line. That took 14 minutes here. Every later virtual machine of that release starts as a
+  copy of the base image and shows its login screen about half a minute after Create. The
+  images are kept in `~/Library/Caches/Topwork`; deleting that folder only costs the wait
+  again.
+- **About Topwork**, in the app menu, shows the version and the build. The manager shows
+  them at the bottom of its list.
 - **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
   with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
   window, Shut Down or quitting asks Ubuntu to shut down. If a program in Ubuntu holds that

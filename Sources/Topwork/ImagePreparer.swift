@@ -32,8 +32,8 @@ struct ImagePreparer {
         }
 
         if !fm.fileExists(atPath: instance.diskURL.path) {
-            let image = try await cachedCloudImage()
-            try createDisk(from: image)
+            let base = try await desktopBaseImage(hdiutil: hdiutil)
+            try createDisk(cloning: base)
         }
         if !fm.fileExists(atPath: instance.seedISOURL.path) {
             try createSeedISO(hdiutil: hdiutil)
@@ -88,14 +88,93 @@ struct ImagePreparer {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    // MARK: Desktop base image
+
+    /// Size of the base image. A virtual machine's disk can be larger, never smaller.
+    static let baseDiskGiB = 12
+
+    /// The cloud image with the desktop installed and nothing personal on it. Installing
+    /// takes 10 minutes or more, so it is done once per Ubuntu release and kept; every new
+    /// virtual machine then starts as a copy, which on APFS is made at once and takes no
+    /// space until the copy changes.
+    private func desktopBaseImage(hdiutil: String) async throws -> URL {
+        let release = instance.settings.release
+        // The number goes up when what the base image holds changes.
+        let base = cacheDirectory.appendingPathComponent("\(release)-desktop-base-1.raw")
+        let marker = base.appendingPathExtension("building")
+
+        // Another virtual machine may be building it right now. Then wait for that one.
+        while !fm.fileExists(atPath: base.path),
+            let owner = (try? String(contentsOf: marker, encoding: .utf8)).flatMap({ Int32($0) }),
+            owner != getpid(), kill(owner, 0) == 0
+        {
+            status("Waiting for the Ubuntu desktop base image, which another virtual machine is building…")
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        if fm.fileExists(atPath: base.path) {
+            log("Using the desktop base image \(base.path)")
+            return base
+        }
+
+        let image = try await cachedCloudImage()
+        try "\(getpid())".write(to: marker, atomically: true, encoding: .utf8)
+        defer { try? fm.removeItem(at: marker) }
+
+        let scratch = fm.temporaryDirectory
+            .appendingPathComponent("topwork-base-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: scratch) }
+        let partial = base.appendingPathExtension("partial")
+        try? fm.removeItem(at: partial)
+        defer { try? fm.removeItem(at: partial) }
+
+        status("Preparing the Ubuntu desktop base image…")
+        try QCOW2.convert(image, toRaw: partial) { _ in }
+        let handle = try FileHandle(forWritingTo: partial)
+        try handle.truncate(atOffset: UInt64(Self.baseDiskGiB) << 30)
+        try handle.close()
+
+        let seed = scratch.appendingPathComponent("seed.iso")
+        try makeSeedISO(
+            userData: try guestResource("template-user-data.yaml"), hostName: "topwork-base",
+            at: seed, hdiutil: hdiutil)
+
+        // Kept after a failure too: it says what went wrong inside the guest.
+        let console = cacheDirectory.appendingPathComponent("\(release)-desktop-base.log")
+        let started = Date()
+        let progress = Task {
+            while !Task.isCancelled {
+                let minutes = Int(Date().timeIntervalSince(started) / 60)
+                status(
+                    "Installing the Ubuntu desktop. This happens once; later virtual machines "
+                        + "start from a copy. \(minutes) min so far, usually 10 to 15.")
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            }
+        }
+        defer { progress.cancel() }
+        log("Building the desktop base image; guest console in \(console.path)")
+        try await BaseImageBuilder().run(disk: partial, seed: seed, console: console, scratch: scratch)
+
+        let output = (try? String(decoding: Data(contentsOf: console), as: UTF8.self)) ?? ""
+        guard output.contains("TOPWORK-BASE-OK") else {
+            throw PoCError(
+                "Installing the Ubuntu desktop failed. The guest's messages are in \(console.path).")
+        }
+        try fm.moveItem(at: partial, to: base)
+        log("Desktop base image ready after \(Int(Date().timeIntervalSince(started))) s")
+        return base
+    }
+
     // MARK: Disk
 
-    private func createDisk(from image: URL) throws {
-        status("Converting the image to raw…")
+    private func createDisk(cloning base: URL) throws {
+        status("Creating the disk…")
         let partial = instance.diskURL.appendingPathExtension("partial")
         try? fm.removeItem(at: partial)
-        try QCOW2.convert(image, toRaw: partial) { fraction in
-            status("Converting the image to raw… \(Int(fraction * 100))%")
+        // A clone on APFS: made at once, sharing the base image's blocks until they change.
+        if clonefile(base.path, partial.path, 0) != 0 {
+            log("No clone (\(String(cString: strerror(errno)))), copying the base image instead")
+            try fm.copyItem(at: base, to: partial)
         }
 
         // Growing a raw image is a truncate. The file stays sparse on APFS, and cloud-init's
@@ -108,7 +187,7 @@ struct ImagePreparer {
         }
         try handle.close()
         try fm.moveItem(at: partial, to: instance.diskURL)
-        log("Created \(instance.diskURL.path) (\(instance.settings.diskGiB) GiB, sparse)")
+        log("Created \(instance.diskURL.path) (\(max(instance.settings.diskGiB, Self.baseDiskGiB)) GiB, sparse)")
     }
 
     // MARK: Seed ISO
@@ -155,6 +234,10 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@POWEROFF_UNIT_B64@@", with: try base64("multipass-desktop-poweroff.service"))
 
+        try makeSeedISO(userData: userData, hostName: hostName, at: instance.seedISOURL, hdiutil: hdiutil)
+    }
+
+    private func makeSeedISO(userData: String, hostName: String, at url: URL, hdiutil: String) throws {
         let staging = fm.temporaryDirectory
             .appendingPathComponent("cidata-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -168,12 +251,9 @@ struct ImagePreparer {
         // cloud-init's NoCloud source looks for a volume labelled "cidata".
         try Tools.run(
             hdiutil,
-            [
-                "makehybrid", "-iso", "-joliet", "-default-volume-name", "cidata",
-                "-o", instance.seedISOURL.path, staging.path,
-            ])
+            ["makehybrid", "-iso", "-joliet", "-default-volume-name", "cidata", "-o", url.path, staging.path])
         // The ISO holds the guest password: its hash, or clear text if the app generated it.
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: instance.seedISOURL.path)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private func guestResource(_ name: String) throws -> String {

@@ -1,0 +1,36 @@
+#cloud-config
+# Builds the desktop base image: a disk with the desktop installed and nothing personal on
+# it. The app boots it once per Ubuntu release, without a window, and every new virtual
+# machine starts as a copy of the result. See ImagePreparer.swift.
+hostname: topwork-base
+
+# No user here. Each virtual machine creates its own on its first boot.
+users: []
+
+package_update: true
+packages:
+  - ubuntu-desktop-minimal
+  - spice-vdagent
+  # The cloud image ships the trimmed "virtual" kernel flavour. The generic one adds
+  # linux-modules-extra (sound and other drivers the desktop needs).
+  - linux-image-generic
+
+runcmd:
+  - apt-get remove -y gnome-initial-setup || true
+  - apt-get clean
+  # Copies must not share an identity: an empty machine-id is made anew at the next boot.
+  - truncate -s 0 /etc/machine-id
+  - rm -f /var/lib/dbus/machine-id
+  # Tells the app, on the serial console, that everything is in place.
+  - |
+    if dpkg -s ubuntu-desktop-minimal linux-image-generic spice-vdagent >/dev/null 2>&1; then
+      echo TOPWORK-BASE-OK > /dev/hvc0
+    else
+      echo TOPWORK-BASE-FAILED > /dev/hvc0
+    fi
+  - sync
+
+power_state:
+  mode: poweroff
+  message: Desktop base image finished
+  condition: true

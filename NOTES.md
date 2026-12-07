@@ -901,6 +901,33 @@ difference from the two bad cases is the wait of about half a minute, when first
 jobs of the clone are running. If it shows again: `sample <pid>` of the VM process while
 it hangs, and `kill -USR1 <pid>` for a picture of the screen.
 
+### Keyboard layout (Linux windows)
+
+The Linux windows type what the Mac's layout types. `MacKeymap.swift` asks the Mac's
+current layout (`UCKeyTranslate`, public Carbon API) what each of the 49 character keys
+gives alone, with Shift, with Option and with both, and writes that as an xkb keymap:
+four levels per key, Option as the level-3 key (AltGr), Mac dead keys as xkb dead keys.
+The text (about 3 kB; it includes the stock `evdev`, `complete` and `pc+us` parts by name)
+goes to wdcomp in a new message `J`; wdcomp compiles it with xkbcommon and sends it to
+every `wl_keyboard`. It is sent when a Linux window becomes the key window and again when
+the layout is changed in the Mac's menu bar. `TOPWORK_APPS_KEYMAP=0` leaves the guest's US
+layout.
+
+- **Option.** The right Option key always types (AltGr). The left one is Alt for the Linux
+  program's shortcuts, unless the layout needs Option for plain ASCII (`@ [ ] { } \ |` on
+  Spanish, German, French …); then it types too, and there is no Alt key.
+- **Caps Lock** is now sent as a press and a release for each change (before, it stayed
+  held).
+- Checked with `wev` in the guest and layouts chosen by name, without changing the Mac's
+  own (`layout <window> <input source id>` in the request file): Spanish-ISO (ñ, Ñ,
+  Option-2 @, Option-`[`, dead acute), French (a on Q, é, Shift for digits), German (z/y,
+  ü, Option-L @), US and ABC (left Option stays Alt, Option-E dead acute, Caps Lock).
+- Not checked: typing on the real keyboard, a dead key followed by a letter inside a GTK
+  program, the layout change from the menu bar.
+- Known gaps: with a layout that has no Latin letters (Russian, Greek) Ctrl-C and the
+  like will not match, since the letters are not there; the numeric keypad is not mapped;
+  the ISO key next to the left Shift is mapped but untested.
+
 ## Files dropped on the window
 
 The VM window is registered for file drags and passes them to `FileSender`, which connects
@@ -1055,7 +1082,7 @@ frame.
 - Not looked at on a screen: where pop-ups land, moving a window by the program's title
   bar (`V` is wired to `performDrag`), cursor shapes, real scrolling and typing, focus
   between windows, the look of the window frame around a GTK title bar.
-- The keyboard is mapped by position for a US layout; other layouts and input methods are
+- Keyboard: see "Keyboard layout" below. Input methods (Chinese, Japanese, Korean) are
   not handled. Clipboard is text only. No drag and drop.
 - `es2gears_wayland` (libdecor) draws only a strip 43 pixels high on both paths; not
   looked into. Programs that expect the desktop to draw their title bar get none.

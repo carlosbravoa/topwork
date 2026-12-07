@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Compression
 import CoreVideo
 import IOSurface
@@ -85,6 +86,15 @@ final class LinuxAppSession: NSObject {
         descriptor = connection.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         if flags >= 0, flags & O_NONBLOCK != 0 { _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) }
+        super.init()
+        // The layout chosen in the Mac's menu bar follows into the Linux windows.
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.keymapSource != nil else { return }
+            self.offerKeymap()
+        }
     }
 
     // MARK: Reading (own thread)
@@ -400,6 +410,23 @@ final class LinuxAppSession: NSObject {
         send("G", body)
     }
 
+    /// The Mac layout the program's keymap was last made from.
+    private var keymapSource: String?
+    /// Whether the left Option key types characters too (see `MacKeymap`), instead of being Alt.
+    private(set) var optionTypes = false
+
+    /// Gives the programs the Mac's keyboard layout, if it changed since the last time.
+    /// `TOPWORK_APPS_KEYMAP=0` leaves the guest's US layout.
+    func offerKeymap(sourceID: String? = nil) {
+        guard ProcessInfo.processInfo.environment["TOPWORK_APPS_KEYMAP"] != "0",
+            let keymap = MacKeymap.make(sourceID: sourceID), keymap.name != keymapSource
+        else { return }
+        keymapSource = keymap.name
+        optionTypes = keymap.optionTypesASCII
+        log("Apps: keyboard layout \(keymap.name), left Option \(optionTypes ? "types" : "is Alt")")
+        send("J", Data(keymap.text.utf8))
+    }
+
     /// Gives the program the Mac's clipboard text, if it changed since the last exchange.
     func offerClipboard() {
         let pasteboard = NSPasteboard.general
@@ -441,7 +468,8 @@ final class LinuxAppSession: NSObject {
 
     /// One scripted input line: `click <id> <x> <y>`, `key <id> <evdev code>`,
     /// `resize <id> <width> <height>`, `scroll <id> <x> <y> <pixels> <steps>`,
-    /// `combo <id> <evdev codes…>`, `offer <id>` (the Mac clipboard), `close <id>`. Positions are in points.
+    /// `combo <id> <evdev codes…>`, `offer <id>` (the Mac clipboard), `layout <id> [input source]`,
+    /// `close <id>`. Positions are in points.
     func script(_ words: [String]) {
         let numbers = words.dropFirst().compactMap { Int($0) }
         guard let first = numbers.first, let surface = surfaces[UInt32(first)] else {
@@ -473,6 +501,9 @@ final class LinuxAppSession: NSObject {
             }
         case ("offer", 1):
             offerClipboard()
+        case ("layout", 1):
+            // layout <id> [input source id]: the Mac's layout, or another one, for tests.
+            offerKeymap(sourceID: words.count > 2 ? words[2] : nil)
         case ("combo", 2...):
             // combo <id> <evdev code>…: all pressed in order, then released in reverse.
             sendFocus(surface.id, true)
@@ -792,6 +823,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        session?.offerKeymap()
         session?.offerClipboard()
         session?.sendFocus(id, true)
     }
@@ -926,14 +958,22 @@ final class LinuxSurfaceView: NSView {
 
     /// Modifier keys arrive as changes of the flags, not as key events.
     override func flagsChanged(with event: NSEvent) {
-        guard let surface, let code = Self.evdev[event.keyCode] else { return }
+        guard let surface, var code = Self.evdev[event.keyCode] else { return }
+        // Caps Lock arrives as one change per press; Linux wants a press and a release.
+        if event.keyCode == 57 {
+            session?.sendKey(surface.id, evdev: code, pressed: true)
+            session?.sendKey(surface.id, evdev: code, pressed: false)
+            return
+        }
+        // Right Option is AltGr (types the layout's Option characters). Left Option is Alt,
+        // unless the layout needs Option for plain ASCII; then it types as well.
+        if event.keyCode == 58, session?.optionTypes == true { code = 100 }
         let flag: NSEvent.ModifierFlags
         switch event.keyCode {
         case 56, 60: flag = .shift
         case 59, 62: flag = .control
         case 58, 61: flag = .option
         case 55, 54: flag = .command
-        case 57: flag = .capsLock
         default: return
         }
         session?.sendKey(surface.id, evdev: code, pressed: event.modifierFlags.contains(flag))
@@ -948,7 +988,7 @@ final class LinuxSurfaceView: NSView {
         7: 45, 16: 21, 6: 44,
         18: 2, 19: 3, 20: 4, 21: 5, 23: 6, 22: 7, 26: 8, 28: 9, 25: 10, 29: 11,
         27: 12, 24: 13, 33: 26, 30: 27, 42: 43, 41: 39, 39: 40, 50: 41, 43: 51, 47: 52, 44: 53,
-        36: 28, 48: 15, 49: 57, 51: 14, 53: 1, 117: 111,
+        36: 28, 48: 15, 49: 57, 51: 14, 53: 1, 117: 111, 10: 86,
         123: 105, 124: 106, 125: 108, 126: 103, 115: 102, 119: 107, 116: 104, 121: 109,
         122: 59, 120: 60, 99: 61, 118: 62, 96: 63, 97: 64, 98: 65, 100: 66, 101: 67, 109: 68,
         103: 87, 111: 88,

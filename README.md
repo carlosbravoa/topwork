@@ -255,7 +255,7 @@ The frames no longer leave the GPU on the Mac either (NOTES.md, "Frames stay on 
 GPU"). That change is in the desktop's display too, where it halves the app's processor
 use at 60 frames a second, and it also needs a look on a real screen.
 
-**Next for the spike:** a person in front of the screen; keyboard layouts; drag and drop; icons and the Dock; a guest session
+**Next for the spike:** a person in front of the screen; drag and drop; icons and the Dock; a guest session
 without GNOME; then step 0 and the decision on one app or two.
 
 **Questions the spike has to answer:**

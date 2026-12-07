@@ -39,7 +39,7 @@ index 37edf3d..6f5e168 100644
  # instead of under whichever of stable/, staging/ or unstable/ upstream happened
  # to file each protocol in.
 diff --git a/compositor/src/ipc.h b/compositor/src/ipc.h
-index 2157887..c89905d 100644
+index 2157887..c53df9d 100644
 --- a/compositor/src/ipc.h
 +++ b/compositor/src/ipc.h
 @@ -34,6 +34,8 @@
@@ -51,8 +51,17 @@ index 2157887..c89905d 100644
  #define IPC_BUS     'B' /* utf-8 — the session bus address the app will use */
  
  /* node -> wdcomp */
+@@ -48,6 +50,8 @@
+ #define IPC_FOCUS     'G' /* id u32, focused u8                              */
+ #define IPC_RESYNC    'Q' /* — announce every surface again, each window whole */
+ #define IPC_PASTE     'Y' /* utf-8 — the browser's clipboard, for the app     */
++#define IPC_KEYMAP    'J' /* utf-8 — an xkb keymap (text v1) that replaces the */
++                          /* one in use, e.g. made from the viewer's layout   */
+ 
+ /* IPC_POINTER kinds. Button events carry the browser's button index in `arg`;
+  * axis events carry the axis in `arg` and the delta, in pixels, in `value`. */
 diff --git a/compositor/src/wdcomp.c b/compositor/src/wdcomp.c
-index 823aa18..ca14b12 100644
+index 823aa18..54a5443 100644
 --- a/compositor/src/wdcomp.c
 +++ b/compositor/src/wdcomp.c
 @@ -44,11 +44,18 @@
@@ -374,7 +383,58 @@ index 823aa18..ca14b12 100644
  
  	xdg_toplevel_send_configure(toplevel->resource, xdg->cfg_width,
  		xdg->cfg_height, &states);
-@@ -2821,6 +3003,268 @@ static void viewporter_bind(struct wl_client *client, void *data,
+@@ -2462,6 +2644,50 @@ static void seat_key(struct wdc_server *server, uint32_t key, bool pressed) {
+ 	seat_send_modifiers(server);
+ }
+ 
++/** Replaces the keymap with one the viewer sent, and tells every keyboard.
++ * Keys held across the change are pressed again in the new state, so a
++ * modifier that is down stays down. */
++static void seat_set_keymap(struct wdc_server *server, const char *text) {
++	struct wdc_seat *seat = &server->seat;
++	struct xkb_keymap *keymap = xkb_keymap_new_from_string(seat->xkb, text,
++		XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
++	if (!keymap) {
++		logmsg("keymap from the viewer does not compile; keeping the old one");
++		return;
++	}
++	char *string = xkb_keymap_get_as_string(keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
++	struct xkb_state *state = xkb_state_new(keymap);
++	if (!string || !state) {
++		free(string);
++		if (state) xkb_state_unref(state);
++		xkb_keymap_unref(keymap);
++		return;
++	}
++	xkb_state_unref(seat->xkb_state);
++	xkb_keymap_unref(seat->keymap);
++	free(seat->keymap_string);
++	seat->keymap = keymap;
++	seat->xkb_state = state;
++	seat->keymap_string = string;
++	seat->keymap_size = strlen(string) + 1;
++
++	uint32_t *key;
++	wl_array_for_each(key, &seat->pressed) {
++		xkb_state_update_key(seat->xkb_state, *key + 8, XKB_KEY_DOWN);
++	}
++
++	struct wl_resource *keyboard;
++	wl_resource_for_each(keyboard, &seat->keyboards) {
++		int fd = keymap_fd(seat);
++		if (fd < 0) continue;
++		wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd,
++			(uint32_t)seat->keymap_size);
++		close(fd);
++	}
++	seat_send_modifiers(server);
++	logmsg("keymap replaced by the viewer's (%zu bytes)", seat->keymap_size);
++}
++
+ static void seat_keyboard_enter(struct wdc_server *server,
+ 		struct wdc_surface *surface) {
+ 	struct wdc_seat *seat = &server->seat;
+@@ -2821,6 +3047,268 @@ static void viewporter_bind(struct wl_client *client, void *data,
  	wl_resource_set_implementation(resource, &viewporter_impl, data, NULL);
  }
  
@@ -643,7 +703,7 @@ index 823aa18..ca14b12 100644
  /* ------------------------------------------------------------------ */
  /* Clipboard                                                           */
  /*                                                                     */
-@@ -3516,6 +3960,20 @@ static struct wdc_popup *grabbing_popup(struct wdc_server *server) {
+@@ -3516,6 +4004,20 @@ static struct wdc_popup *grabbing_popup(struct wdc_server *server) {
  	return NULL;
  }
  
@@ -664,7 +724,7 @@ index 823aa18..ca14b12 100644
  static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		void *user) {
  	struct wdc_server *server = user;
-@@ -3574,6 +4032,15 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+@@ -3574,6 +4076,15 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		xdg->cfg_width = w;
  		xdg->cfg_height = h;
  		logdbg("w%u configure %dx%d", xdg->id, w, h);
@@ -680,7 +740,24 @@ index 823aa18..ca14b12 100644
  		toplevel_send_configure(toplevel);
  		/* A toplevel configure is only complete with its xdg_surface half. */
  		if (xdg->resource)
-@@ -4654,6 +5121,8 @@ static void usage(FILE *out) {
+@@ -3752,6 +4263,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+ 		break;
+ 	}
+ 
++	case IPC_KEYMAP: {
++		char *text = malloc(len + 1);
++		if (!text) return;
++		memcpy(text, payload, len);
++		text[len] = '\0';
++		seat_set_keymap(server, text);
++		free(text);
++		break;
++	}
++
+ 	case IPC_FOCUS: {
+ 		if (len < 5) return;
+ 		struct wdc_surface *focused =
+@@ -4654,6 +5175,8 @@ static void usage(FILE *out) {
  		"  -l, --layout NAME   xkb keyboard layout (default us)\n"
  		"      --variant NAME  xkb layout variant\n"
  		"      --no-force-shm  do not push the client's toolkit off the GPU\n"
@@ -689,7 +766,7 @@ index 823aa18..ca14b12 100644
  		"  -v, --verbose       log damage rectangles and protocol detail\n"
  		"  -h, --help          this\n"
  		"\n"
-@@ -4691,11 +5160,13 @@ int main(int argc, char **argv) {
+@@ -4691,11 +5214,13 @@ int main(int argc, char **argv) {
  		.max_frames = 0,
  		.running = true,
  		.x_display = -1,
@@ -703,7 +780,7 @@ index 823aa18..ca14b12 100644
  	bool ipc_mode = false;
  	const char *layout = "us";
  	const char *variant = NULL;
-@@ -4709,6 +5180,7 @@ int main(int argc, char **argv) {
+@@ -4709,6 +5234,7 @@ int main(int argc, char **argv) {
  		{"layout", required_argument, NULL, 'l'},
  		{"variant", required_argument, NULL, 'V'},
  		{"no-force-shm", no_argument, NULL, 'S'},
@@ -711,7 +788,7 @@ index 823aa18..ca14b12 100644
  		/* Long-only: -S is taken, and this is not a thing anyone types twice. */
  		{"scale", required_argument, NULL, 'C'},
  		{"output", required_argument, NULL, 'O'},
-@@ -4782,6 +5254,9 @@ int main(int argc, char **argv) {
+@@ -4782,6 +5308,9 @@ int main(int argc, char **argv) {
  		case 'S':
  			force_shm = false;
  			break;
@@ -721,7 +798,7 @@ index 823aa18..ca14b12 100644
  		case 'X':
  			server.xwayland = true;
  			break;
-@@ -4864,6 +5339,8 @@ int main(int argc, char **argv) {
+@@ -4864,6 +5393,8 @@ int main(int argc, char **argv) {
  		&server, cursor_manager_bind);
  	wl_global_create(server.display, &wp_viewporter_interface, 1, &server,
  		viewporter_bind);

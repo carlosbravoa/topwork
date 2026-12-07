@@ -267,11 +267,11 @@ work above goes into the engine and the guest agent, so both front ends get it.
   later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
   or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
   proposed pocket.
-- **Launching without the macOS warning.** Half done. `make build` now signs with a
-  "Developer ID Application" certificate when the keychain has one, with the hardened
-  runtime, and the signed app runs VMs with OpenGL, Vulkan and the microphone. What is
-  left is notarization: until Apple has notarized the disk image, macOS still shows the
-  warning on other Macs. Without such a certificate the build is signed ad hoc as before.
+- **Launching without the macOS warning.** Solved for the next release, and so no longer
+  in this list's sense "not feasible": `make notarize` signs the app and the disk image with
+  a Developer ID certificate, sends the image to Apple and staples the ticket. A 0.3.0
+  development image was accepted on 2026-12-06 and Gatekeeper reports it as "Notarized
+  Developer ID". The 0.2.0 download is still the ad hoc one described under "Install".
 
 ### To explore later
 

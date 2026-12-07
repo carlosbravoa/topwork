@@ -250,20 +250,34 @@ def serve(connection, number):
         # start without it.
         bus = f"/run/user/{os.getuid()}/bus"
         environment = dict(os.environ)
-        is_snap = runs_a_snap(words[2])
-        if is_snap and os.path.exists(bus):
+        # Some programs (Settings) only start when they believe they are in GNOME.
+        environment.setdefault("XDG_CURRENT_DESKTOP", "GNOME")
+        socket_name = f"wayland-{100 + number}"
+        helpers = []
+        if runs_a_snap(words[2]) and os.path.exists(bus):
             environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
             environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-            wrapper = []
-            program = words[2]
         else:
-            wrapper = ["dbus-run-session", "--"]
-            # The private bus has no notification service; this one passes them to the Mac.
-            # It ends with the bus.
-            program = f"python3 {shlex.quote(os.path.join(HERE, 'wdnotify.py'))} & {words[2]}"
+            # The private bus is started here, not with dbus-run-session, for two reasons.
+            # Programs such as the terminal are only a messenger: the window belongs to a
+            # service the bus starts, which must find the compositor (so the bus is given
+            # its socket's name) and must outlive the messenger (so the bus lives as long
+            # as the compositor does).
+            bus_environment = dict(
+                environment, WAYLAND_DISPLAY=socket_name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
+            bus_environment.pop("DISPLAY", None)
+            daemon = subprocess.Popen(
+                ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                stdout=subprocess.PIPE, env=bus_environment, text=True)
+            helpers.append(daemon)
+            address = daemon.stdout.readline().strip()
+            if address:
+                environment["DBUS_SESSION_BUS_ADDRESS"] = address
+                # That bus has no notification service; this one passes them to the Mac.
+                helpers.append(subprocess.Popen(
+                    [sys.executable, os.path.join(HERE, "wdnotify.py")], env=environment))
         command = [
-            *wrapper, WDCOMP, "--ipc", *gpu, "--scale", words[1],
-            "--socket", f"wayland-{100 + number}", "--", "sh", "-c", program,
+            WDCOMP, "--ipc", *gpu, "--scale", words[1], "--socket", socket_name, "--", "sh", "-c", words[2],
         ]
         print(f"starting: {words[2]}", flush=True)
         # fd 3 survives the exec because dup2 clears close-on-exec on the copy.
@@ -271,6 +285,8 @@ def serve(connection, number):
             command, preexec_fn=channel_to_fd3, pass_fds=(3,), close_fds=True, env=environment)
         process.wait()
         print(f"ended ({process.returncode}): {words[2]}", flush=True)
+        for helper in reversed(helpers):
+            helper.terminate()
     finally:
         connection.close()
 

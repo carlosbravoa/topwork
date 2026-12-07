@@ -38,6 +38,10 @@ final class LinuxAppSession: NSObject {
     private var clipboardChange = -1
     private let writeQueue = DispatchQueue(label: "topwork.apps.write")
     var onEnd: (() -> Void)?
+    /// Runs when the program's first window is announced.
+    var onFirstWindow: (() -> Void)?
+    /// Runs when one of the program's windows takes the keyboard.
+    var onActive: (() -> Void)?
     /// Reads a virtio-gpu resource of the guest; set when the app's own GPU device is in use.
     private let readResource: ResourceReader?
     // Counters for the log line, touched on the main thread only.
@@ -169,6 +173,8 @@ final class LinuxAppSession: NSObject {
             surfaces[id] = surface
             surface.window.title = title
             log("Apps: window \(id) “\(title)”")
+            onFirstWindow?()
+            onFirstWindow = nil
         case "U":
             guard p.count >= 24 else { return }
             let id = p.u32(0)
@@ -192,6 +198,7 @@ final class LinuxAppSession: NSObject {
             surfaces[id] = nil
             subsurfaceWindow = subsurfaceWindow.filter { $0.value != id }
             log("Apps: window \(id) closed")
+            endIfLeftWithoutWindows()
         case "S":
             // A surface inside a window: id, parent, x, y, z, whether it takes the pointer.
             guard p.count >= 21 else { return }
@@ -347,7 +354,25 @@ final class LinuxAppSession: NSObject {
         lastReport = Date()
     }
 
+    /// A program whose last window closed is over, even when helpers it started through the
+    /// session bus (portals, the accessibility bus) still hold a connection to the
+    /// compositor and so keep it alive. A moment is left for a next window to appear:
+    /// programs close one window and open another (a wizard, a splash screen).
+    private func endIfLeftWithoutWindows() {
+        guard surfaces.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.surfaces.isEmpty, !self.isOver else { return }
+            log("Apps: no window left; ending the program's session")
+            // The reader sees the end of the connection and finishes the session.
+            shutdown(self.descriptor, SHUT_RDWR)
+        }
+    }
+
+    private var isOver = false
+
     private func ended() {
+        guard !isOver else { return }
+        isOver = true
         log("Apps: the program ended")
         for surface in surfaces.values { surface.close() }
         surfaces.removeAll()
@@ -503,6 +528,21 @@ final class LinuxAppSession: NSObject {
             }
         case ("offer", 1):
             offerClipboard()
+        case ("focus", 1):
+            // What a click on the window does to the Mac's own state.
+            NSApp.activate(ignoringOtherApps: true)
+            surface.window.makeKeyAndOrderFront(nil)
+        case ("type", 2):
+            // type <id> <Mac key code>: a key event through AppKit, as the keyboard sends it.
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                if let event = NSEvent.keyEvent(
+                    with: kind, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: surface.window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                    isARepeat: false, keyCode: UInt16(numbers[1]))
+                {
+                    surface.window.sendEvent(event)
+                }
+            }
         case ("layout", 1):
             // layout <id> [input source id]: the Mac's layout, or another one, for tests.
             offerKeymap(sourceID: words.count > 2 ? words[2] : nil)
@@ -667,6 +707,9 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         super.init()
         window.isReleasedWhenClosed = false
         window.contentView = view
+        // The program draws rounded corners and leaves the rest of its rectangle clear.
+        window.isOpaque = false
+        window.backgroundColor = .clear
         view.surface = self
         view.session = session
         if isPopup {
@@ -737,8 +780,17 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         }
         if !shown {
             shown = true
-            if isPopup { window.orderFront(nil) } else { window.makeKeyAndOrderFront(nil) }
+            if isPopup {
+                window.orderFront(nil)
+            } else {
+                // The program was just asked for: it comes to the front and takes the keyboard.
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                window.makeFirstResponder(view)
+            }
         }
+        // The Mac's shadow follows the picture's outline, which changes with it.
+        if isPopup { window.invalidateShadow() }
     }
 
     // MARK: Subsurfaces
@@ -825,6 +877,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        session?.onActive?()
         session?.offerKeymap()
         session?.offerClipboard()
         session?.sendFocus(id, true)
@@ -835,8 +888,9 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
 
 /// Without a title bar a window refuses the keyboard unless it says otherwise.
 private final class LinuxWindow: NSWindow {
-    override var canBecomeKey: Bool { !styleMask.contains(.borderless) }
-    override var canBecomeMain: Bool { !styleMask.contains(.borderless) }
+    // Not `contains(.borderless)`: that style is the empty set, which every set contains.
+    override var canBecomeKey: Bool { styleMask.contains(.titled) }
+    override var canBecomeMain: Bool { styleMask.contains(.titled) }
 }
 
 /// Shows the picture and turns Mac events into the compositor's.
@@ -920,7 +974,12 @@ final class LinuxSurfaceView: NSView {
     override func mouseDragged(with event: NSEvent) { pointer(event, kind: 1) }
     override func rightMouseDragged(with event: NSEvent) { pointer(event, kind: 1) }
     override func otherMouseDragged(with event: NSEvent) { pointer(event, kind: 1) }
-    override func mouseDown(with event: NSEvent) { pointer(event, kind: 3, arg: 0, value: 1) }
+    override func mouseDown(with event: NSEvent) {
+        // A click also gives the window the keyboard, should it not have it yet.
+        if let window, !window.isKeyWindow, window.canBecomeKey { window.makeKey() }
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+        pointer(event, kind: 3, arg: 0, value: 1)
+    }
     override func mouseUp(with event: NSEvent) { pointer(event, kind: 3, arg: 0, value: 0) }
     override func rightMouseDown(with event: NSEvent) { pointer(event, kind: 3, arg: 2, value: 1) }
     override func rightMouseUp(with event: NSEvent) { pointer(event, kind: 3, arg: 2, value: 0) }
@@ -1256,9 +1315,31 @@ final class LinuxApps {
         }
     }
 
+    /// Name and icon of the program a command belongs to, from the list kept for the manager.
+    private func program(for command: String) -> (name: String, icon: NSImage?) {
+        let directory = Self.cacheURL(instance)
+        let text = (try? String(contentsOf: directory.appendingPathComponent("programs.tsv"), encoding: .utf8)) ?? ""
+        for line in text.split(separator: "\n") {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count >= 3, command == fields[1] || command.hasPrefix(fields[1] + " ") else { continue }
+            return (fields[0], NSImage(contentsOf: directory.appendingPathComponent(fields[2])))
+        }
+        let word = command.split(separator: " ").first.map(String.init) ?? command
+        return ((word as NSString).lastPathComponent, nil)
+    }
+
+    /// Whether any Linux program has a window; the idle shutdown asks.
+    var hasPrograms: Bool { !sessions.isEmpty || opening > 0 }
+    private var opening = 0
+
     private func openProgram(_ command: String, patience: TimeInterval = 180) {
         let scale = Int((NSScreen.main?.backingScaleFactor ?? 2).rounded())
         let deadline = Date().addingTimeInterval(patience)
+        let program = program(for: command)
+        // Something to look at while the machine starts and the program draws its first window.
+        let notice = LaunchNotice(name: program.name, icon: program.icon, machine: instance.name)
+        var waited = false
+        opening += 1
         func attempt() {
             LinuxAppSession.start(
                 command, scale: max(1, min(3, scale)), gpu: true, instance: instance, vm: vm,
@@ -1267,16 +1348,31 @@ final class LinuxApps {
                 guard let self else { return }
                 guard let session else {
                     if Date() < deadline {
+                        if !waited {
+                            waited = true
+                            notice.say("Starting Ubuntu…")
+                        }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { attempt() }
                     } else {
                         log("Apps: gave up on “\(command)”: the guest's runner did not answer")
+                        self.opening -= 1
+                        notice.fail("Ubuntu did not answer. The virtual machine may need Topwork's program support (scripts/apps-setup.sh).")
                     }
                     return
                 }
+                self.opening -= 1
                 self.sessions.append(session)
+                notice.say("Opening \(program.name)…")
+                session.onFirstWindow = { notice.close() }
+                // In the Dock, the machine shows the icon of the program in front.
+                session.onActive = { NSApp.applicationIconImage = program.icon }
                 session.onEnd = { [weak self, weak session] in
+                    notice.close()
                     self?.sessions.removeAll { $0 === session }
+                    if self?.sessions.isEmpty == true { NSApp.applicationIconImage = nil }
                 }
+                // A program that shows no window (or takes very long) does not keep the notice up.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 45) { notice.close() }
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
@@ -1342,12 +1438,80 @@ final class LinuxApps {
                 listPrograms()
             } else if words.first == "dump" {
                 for window in NSApp.windows {
-                    log("Apps: window on the Mac: \(type(of: window)) “\(window.title)” \(window.frame) visible \(window.isVisible)")
+                    log("Apps: window on the Mac: \(type(of: window)) “\(window.title)” \(window.frame) visible \(window.isVisible)"
+                        + " key \(window.isKeyWindow) responder \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")"
+                        + " app active \(NSApp.isActive)")
                 }
                 sessions.forEach { $0.dumpWindows() }
             } else {
                 sessions.last?.script(line.split(separator: " ").map(String.init))
             }
         }
+    }
+}
+
+/// A small panel in the middle of the screen while a Linux program is on its way: the
+/// machine may have to start first, and the program takes a moment to draw.
+final class LaunchNotice {
+    private let panel: NSPanel
+    private let label = NSTextField(labelWithString: "")
+    private let spinner = NSProgressIndicator()
+    private let name: String
+
+    init(name: String, icon: NSImage?, machine: String) {
+        self.name = name
+        panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 150),
+            styleMask: [.titled, .fullSizeContentView, .hudWindow, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+
+        let image = NSImageView(image: icon ?? NSApp.applicationIconImage ?? NSImage())
+        image.imageScaling = .scaleProportionallyUpOrDown
+        label.stringValue = "Opening \(name)…"
+        label.alignment = .center
+        label.textColor = .white
+        label.lineBreakMode = .byWordWrapping
+        label.maximumNumberOfLines = 3
+        let caption = NSTextField(labelWithString: machine)
+        caption.textColor = .lightGray
+        caption.font = .systemFont(ofSize: 11)
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.appearance = NSAppearance(named: .darkAqua)
+        spinner.startAnimation(nil)
+
+        let stack = NSStackView(views: [image, label, caption, spinner])
+        stack.orientation = .vertical
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 18, left: 16, bottom: 14, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        panel.contentView = NSView()
+        panel.contentView?.addSubview(stack)
+        NSLayoutConstraint.activate([
+            image.widthAnchor.constraint(equalToConstant: 48), image.heightAnchor.constraint(equalToConstant: 48),
+            stack.leadingAnchor.constraint(equalTo: panel.contentView!.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: panel.contentView!.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: panel.contentView!.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: panel.contentView!.bottomAnchor),
+        ])
+        panel.center()
+        panel.orderFrontRegardless()
+    }
+
+    func say(_ text: String) { label.stringValue = text }
+
+    func close() { panel.orderOut(nil) }
+
+    /// The program will not come: says why, and goes away with a click or by itself.
+    func fail(_ text: String) {
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        label.stringValue = "\(name) could not be opened. \(text)"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [panel] in panel.orderOut(nil) }
     }
 }

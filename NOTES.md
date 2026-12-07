@@ -1095,6 +1095,42 @@ machine, the desktop in a window or its programs in Mac windows.
   virtio sink, card running. **Not checked:** hearing it, Open With in the Finder itself,
   a notification on screen, Firefox's notifications and sound.
 
+### First test by a person, and what it changed
+
+The user tried the programs on screen (2026-12-07): windows looked right and moved
+smoothly, Firefox too. What was wrong, and the cause of each:
+
+- **No typing.** `LinuxWindow.canBecomeKey` was `!styleMask.contains(.borderless)`.
+  `.borderless` is the empty option set, which every set contains, so no Linux window
+  could ever be the key window. All earlier keyboard checks had sent keys past AppKit.
+  Now `contains(.titled)`; a window takes the keyboard when it is shown and when it is
+  clicked. Checked with key events sent through `NSWindow.sendEvent` (`type <id> <Mac key
+  code>` in the request file) and `wev` in the guest.
+- **Black corners on menus and popups.** The windows were opaque. Now clear, so the
+  rounded corners the program leaves transparent show what is behind. Not seen on screen.
+- **Terminal did not open.** `gnome-terminal` is a messenger: the window belongs to a
+  service the session bus starts. Under `dbus-run-session` that service had no
+  `WAYLAND_DISPLAY` and died with the messenger. The runner now starts `dbus-daemon`
+  itself for each program, with the compositor's socket name in its environment, and
+  stops it when the compositor ends.
+- **Settings did not open.** It refuses outside GNOME; the runner sets
+  `XDG_CURRENT_DESKTOP=GNOME`.
+- **A session that never ended.** With the bus change, helpers the bus starts (portals,
+  accessibility) connect to the compositor and keep it alive after the program's last
+  window closed. The Mac side now ends a session 10 s after its last window closed.
+- **Nothing to see while waiting.** A small panel in the middle of the screen
+  (`LaunchNotice`): the program's icon, "Starting Ubuntu…" while the guest is not up,
+  "Opening <program>…" until its first window. It says why when the guest never answers.
+- **Two windows from one click.** Icons invite a double click; the manager ignores the
+  second within 1.5 s.
+- **Idle shutdown.** `programsIdleMinutes` in the settings (0, the default: never). A
+  machine started for its programs shuts down that long after the last program closed;
+  not while the desktop's window is on screen. The setting is read again every 20 s, so
+  a change in the manager applies to a running machine. Checked with 1 minute.
+- **Dock.** For now the machine's Dock icon takes the icon of the program whose window
+  has the keyboard, and goes back when no program is left. One Dock icon per running
+  program is still to do: it needs a Mac process per program that owns its windows.
+
 ## Frames stay on the GPU
 
 Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into

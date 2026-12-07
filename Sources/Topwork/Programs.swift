@@ -166,8 +166,15 @@ struct ProgramsSection: View {
                     }
                 }
                 .padding(.vertical, 4)
+                Picker("Shut down when no program is open", selection: idleMinutes) {
+                    Text("Never").tag(0)
+                    Text("After 5 minutes").tag(5)
+                    Text("After 15 minutes").tag(15)
+                    Text("After 30 minutes").tag(30)
+                    Text("After 1 hour").tag(60)
+                }
                 HStack {
-                    Text(message ?? "Each opens in its own Mac window. The virtual machine starts if it is stopped.")
+                    Text(message ?? "Each opens in its own Mac window. The virtual machine starts if it is stopped, without its desktop, and then keeps running so the next program opens at once.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Add All to Applications") { addAllLaunchers() }
@@ -178,7 +185,17 @@ struct ProgramsSection: View {
         .onReceive(timer) { _ in model.reloadPrograms(item.instance) }
     }
 
+    /// Applies to a machine that runs without its desktop window; read again by a running one.
+    private var idleMinutes: Binding<Int> {
+        Binding(
+            get: { item.instance.settings.programsIdleMinutes },
+            set: { value in model.update(item.id) { $0.programsIdleMinutes = value } })
+    }
+
     private func open(_ program: LinuxProgram) {
+        // Icons invite a double click; the second click is not a second window.
+        if let last = model.lastOpened, last.name == program.name, Date().timeIntervalSince(last.date) < 1.5 { return }
+        model.lastOpened = (program.name, Date())
         do {
             try ProgramStore.open(program.command, on: item.instance)
             model.programsMessage[item.id] =

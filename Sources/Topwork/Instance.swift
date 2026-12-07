@@ -64,6 +64,9 @@ struct InstanceSettings: Codable {
     /// permission when the VM starts; left to itself, macOS would ask the first time Ubuntu
     /// opens the device, which can be at any moment, even while it shuts down.
     var microphone = true
+    /// Minutes after the last Linux program's window closed until a machine that was
+    /// started for its programs shuts down. 0: it keeps running.
+    var programsIdleMinutes = 0
     /// OpenGL acceleration for the guest, through the app's own GPU device and virglrenderer.
     /// Needs macOS 27. Chosen when the instance is created: the guest is then set up to use
     /// that device as its display (kernel parameter `video=Virtual-1:d`).
@@ -106,6 +109,8 @@ struct InstanceSettings: Codable {
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
         microphone = try c.decodeIfPresent(Bool.self, forKey: .microphone) ?? microphone
+        programsIdleMinutes =
+            try c.decodeIfPresent(Int.self, forKey: .programsIdleMinutes) ?? programsIdleMinutes
         gpuAcceleration =
             try c.decodeIfPresent(Bool.self, forKey: .gpuAcceleration) ?? gpuAcceleration
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU

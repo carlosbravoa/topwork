@@ -19,6 +19,7 @@ struct VMItem: Identifiable, Equatable {
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
             && a.instance.settings.portForwards == b.instance.settings.portForwards
             && a.instance.settings.microphone == b.instance.settings.microphone
+            && a.instance.settings.programsIdleMinutes == b.instance.settings.programsIdleMinutes
     }
 }
 
@@ -65,6 +66,7 @@ final class ManagerModel: ObservableObject {
     @Published var programs: [String: [LinuxProgram]] = [:]
     @Published var programsMessage: [String: String] = [:]
     private var programsDate: [String: Date] = [:]
+    var lastOpened: (name: String, date: Date)?
 
     /// Reads a machine's list of programs again when its file has changed.
     func reloadPrograms(_ instance: Instance) {

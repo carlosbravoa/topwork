@@ -142,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     apps.refreshPrograms(patience: 180)
                     apps.showsNotifications = { [weak self] in self?.vmWindow.isOnScreen != true }
                     apps.listenForEvents()
+                    self.watchIdle(apps)
                     self.linuxApps = apps
                     let sender = FileSender(instance: instance, vm: vm)
                     sender.watchRequests()
@@ -191,6 +192,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         quitPending = true
         vmWindow.requestShutdown()
         return .terminateLater
+    }
+
+    private var idleSince: Date?
+    private var idleTimer: Timer?
+
+    /// A machine started for its programs shuts down some minutes after the last one
+    /// closed, if its settings say so. Not while the desktop's window is on screen.
+    private func watchIdle(_ apps: LinuxApps) {
+        idleTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            // The setting is read again each time: the manager may have changed it.
+            let minutes = (try? Instance.load(name: self.instanceName))?.settings.programsIdleMinutes ?? 0
+            guard minutes > 0, self.programsOnly, !self.vmWindow.isOnScreen, !apps.hasPrograms,
+                self.vmWindow.isRunning
+            else {
+                self.idleSince = nil
+                return
+            }
+            let since = self.idleSince ?? Date()
+            self.idleSince = since
+            if Date().timeIntervalSince(since) >= Double(minutes) * 60 {
+                log("No Linux program for \(minutes) minutes: shutting down")
+                self.idleSince = nil
+                self.vmWindow.requestShutdown()
+            }
+        }
     }
 
     /// Without the desktop's window the machine keeps running for its programs' windows,

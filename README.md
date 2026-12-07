@@ -103,7 +103,7 @@ Opening the app shows the list of virtual machines.
   back, the app asks again after 20 seconds in a way programs cannot refuse, and stops the
   VM by force only after 90 seconds. Logging out of the Mac waits for this. After a pause,
   and after the Mac wakes from sleep, the app sets Ubuntu's clock.
-- **Programs** (new in 0.4.0, early): the Linux programs of a virtual machine as Mac
+- **Programs** (new in 0.4.0, early; use 0.4.1 or later, in 0.4.0 macOS refuses to open them): the Linux programs of a virtual machine as Mac
   windows, without the desktop. The manager lists them with their icons; a click opens one in
   its own window, with its own icon in the Dock, marked with Topwork's penguin. If the
   virtual machine is stopped it starts without its desktop window, and then keeps running so

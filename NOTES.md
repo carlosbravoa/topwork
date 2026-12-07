@@ -894,6 +894,13 @@ VM (4 s), after a reboot inside the guest (3 s), or on another fresh clone (unde
 The guest had already stopped its services by then, so the forced stop is unlikely to
 lose data, but the cause is not known.
 
+A later attempt to reproduce it failed: nine fresh 26.04 clones, each stopped between 5 and
+18 s after the guest's first boot, all stopped in 4 to 11 s (the 10 s ones are those asked
+at about 5 s of uptime, before the guest listens for the power button). The remaining
+difference from the two bad cases is the wait of about half a minute, when first-boot
+jobs of the clone are running. If it shows again: `sample <pid>` of the VM process while
+it hangs, and `kill -USR1 <pid>` for a picture of the screen.
+
 ## Files dropped on the window
 
 The VM window is registered for file drags and passes them to `FileSender`, which connects

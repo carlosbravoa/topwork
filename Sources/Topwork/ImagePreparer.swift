@@ -146,6 +146,11 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@AGENT_UNIT_B64@@", with: try base64("multipass-desktop-agent.service"))
             .replacingOccurrences(
+                of: "@@SESSION_AGENT_B64@@", with: try base64("multipass-desktop-session-agent.py"))
+            .replacingOccurrences(
+                of: "@@SESSION_AGENT_UNIT_B64@@",
+                with: try base64("multipass-desktop-session-agent.service"))
+            .replacingOccurrences(
                 of: "@@POWEROFF_PATH_B64@@", with: try base64("multipass-desktop-poweroff.path"))
             .replacingOccurrences(
                 of: "@@POWEROFF_UNIT_B64@@", with: try base64("multipass-desktop-poweroff.service"))

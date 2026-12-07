@@ -5,6 +5,7 @@ import Virtualization
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let instanceName: String
     private var portForwarder: PortForwarder?
+    private var fileSender: FileSender?
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
@@ -112,6 +113,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let forwarder = PortForwarder(instance: instance, vm: vm)
                     forwarder.start()
                     self.portForwarder = forwarder
+                    let sender = FileSender(instance: instance, vm: vm)
+                    sender.watchRequests()
+                    self.fileSender = sender
+                    self.vmWindow.onDrop = { [weak self] files in
+                        sender.send(files) { result in
+                            switch result {
+                            case .success(let done):
+                                log("Dropped: \(done.count) item(s) sent to \(done.folder) in Ubuntu")
+                            case .failure(let error):
+                                log("Dropped files not sent: \(error.localizedDescription)")
+                                self?.vmWindow.showProblem(
+                                    "The files were not copied to Ubuntu", error.localizedDescription)
+                            }
+                        }
+                    }
                 }
                 vmWindow.start(
                     with: try VMConfig.build(for: instance, customDevices: customDevices),
@@ -333,6 +349,26 @@ if (4...5).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "-
         return model.errorMessage == nil
     }
     exit(ok ? 0 : 1)
+}
+
+// `--send <name> <file or folder>…` copies files of the Mac into the Downloads folder of a
+// running virtual machine, as dropping them on its window does.
+if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
+    do {
+        let instance = try Instance.load(name: CommandLine.arguments[2])
+        guard InstanceStore.runningPID(instance.name) != nil else {
+            throw PoCError("“\(instance.name)” is not running.")
+        }
+        let paths = CommandLine.arguments.dropFirst(3).map {
+            URL(fileURLWithPath: $0).standardizedFileURL.path
+        }
+        try paths.joined(separator: "\n").write(
+            to: FileSender.requestURL(instance), atomically: true, encoding: .utf8)
+        exit(0)
+    } catch {
+        log("Error: \(error.localizedDescription)")
+        exit(1)
+    }
 }
 
 // Developer check: `--create <name> [--release=<codename>] [--vulkan] [--password-stdin] [shared folder]` does what the manager's New sheet does

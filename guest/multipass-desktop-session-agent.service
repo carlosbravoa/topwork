@@ -1,0 +1,13 @@
+# systemd user unit: the part of the Topwork guest agent that runs as the logged-in user.
+[Unit]
+Description=Topwork session agent
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/multipass-desktop-session-agent
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

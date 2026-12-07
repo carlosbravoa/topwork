@@ -61,6 +61,13 @@ write_files:
   - path: /etc/systemd/system/multipass-desktop-agent.service
     encoding: b64
     content: @@AGENT_UNIT_B64@@
+  - path: /usr/local/bin/multipass-desktop-session-agent
+    permissions: "0755"
+    encoding: b64
+    content: @@SESSION_AGENT_B64@@
+  - path: /etc/systemd/user/multipass-desktop-session-agent.service
+    encoding: b64
+    content: @@SESSION_AGENT_UNIT_B64@@
   - path: /etc/systemd/system/multipass-desktop-poweroff.path
     encoding: b64
     content: @@POWEROFF_PATH_B64@@
@@ -100,6 +107,7 @@ runcmd:
   - systemctl set-default graphical.target
   - systemctl daemon-reload
   - systemctl --global enable multipass-desktop-scale.service
+  - systemctl --global enable multipass-desktop-session-agent.service
   - systemctl enable --now multipass-desktop-poweroff.path
   - systemctl enable --now multipass-desktop-agent.service
 

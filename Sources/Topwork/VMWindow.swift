@@ -5,7 +5,7 @@ import Virtualization
 ///
 /// `VZVirtualMachineView` has to live in the same process as the `VZVirtualMachine`, so this
 /// object is the owner of both. The VM runs on the main queue.
-final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
+final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtualMachineDelegate {
     /// How long the guest gets to shut down before it is stopped by force.
     static let shutdownTimeout: TimeInterval = 90
     /// How long before the guest is told to shut down whatever its programs say.
@@ -31,6 +31,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     let guestChannel = GuestChannel()
     /// Called once the VM has started.
     var onStart: ((VZVirtualMachine) -> Void)?
+    /// Called with the files that were dropped on the window.
+    var onDrop: (([URL]) -> Void)?
     private var stoppedReported = false
 
     init(title: String) {
@@ -47,6 +49,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.contentMinSize = NSSize(width: 640, height: 400)
         window.delegate = self
+        // Files dropped on the window go to Ubuntu. The window passes the drag to its delegate.
+        window.registerForDraggedTypes([.fileURL])
 
         vmView.capturesSystemKeys = true
         vmView.automaticallyReconfiguresDisplay = true
@@ -350,6 +354,33 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
 
     func windowWillClose(_ notification: Notification) {
         reportStopped()
+    }
+
+    // MARK: Dropped files
+
+    private func droppedFiles(_ sender: NSDraggingInfo) -> [URL] {
+        let objects = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return (objects as? [URL]) ?? []
+    }
+
+    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        isRunning && onDrop != nil && !droppedFiles(sender).isEmpty ? .copy : []
+    }
+
+    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = droppedFiles(sender)
+        guard isRunning, let onDrop, !files.isEmpty else { return false }
+        onDrop(files)
+        return true
+    }
+
+    /// Tells the user about something that went wrong, on the window.
+    func showProblem(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: VZVirtualMachineDelegate

@@ -853,6 +853,22 @@ Not done: UDP; the Add and remove buttons were not clicked by hand (they call th
 model functions as `--forward` and the config edits above); a client connecting to a
 closed guest port sees the connection close after it opened, not a refusal.
 
+## Files dropped on the window
+
+The VM window is registered for file drags and passes them to `FileSender`, which connects
+to vsock port 5002 and sends each file as `put <size> <path>` plus the bytes, then `done`.
+The receiver cannot be the system agent, which has no access to a home folder, so there is
+a second agent, `multipass-desktop-session-agent`, a systemd user unit of the graphical
+session. It writes into the Downloads folder, gives a taken name a number, turns the Mac's
+decomposed accents into composed ones, refuses paths that leave the folder, and sends a
+desktop notification. It is the place for the next stages of drag and drop.
+
+Tested with `--send` on 24.04 and 26.04: a file with spaces and `%` in its name, a folder
+with a subfolder and accented names, a 400 MB file (about one second, same SHA-256), the
+same items a second time (they get " (2)"), a path that does not exist (reported).
+Not tested: a real drop with the mouse, because the Mac's screen was locked, and whether
+the notification appears.
+
 ## Findings
 
 **Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to

@@ -88,6 +88,9 @@ Opening the app shows the list of virtual machines.
   back, the app asks again after 20 seconds in a way programs cannot refuse, and stops the
   VM by force only after 90 seconds. Logging out of the Mac waits for this. After a pause,
   and after the Mac wakes from sleep, the app sets Ubuntu's clock.
+- **Files from the Mac**: drop files or folders on a VM's window and they are copied to the
+  Downloads folder in Ubuntu, which shows a notification. Someone has to be logged in to
+  Ubuntu. From a terminal: `Topwork --send <vm> <file or folder>…`.
 - **Resources**: CPUs, memory and disk size. Changes apply at the next start; the disk can
   only grow.
 - **Shared Folders**: add or remove folders of the Mac. They appear in the guest under
@@ -153,8 +156,9 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
    - Log out of the Mac and shut it down with a VM running; the guest should stop cleanly.
    - Move the window between a Retina and a plain display, and unplug a display.
 2. **Drag and drop of files.**
-   - Stage 1, Mac to Ubuntu: dropping files on the VM window sends them over the guest
-     channel to `~/Downloads` and shows a notification in Ubuntu.
+   - Stage 1, Mac to Ubuntu: done. Dropped files go to `~/Downloads` and Ubuntu shows a
+     notification. The copying was tested with `--send`; a drop with the mouse on the
+     window was not, and neither was the notification seen.
    - Stage 2: the drop lands on the program under the pointer. The agent's session part
      already owns the clipboard through Xwayland; the same route can start an X11 drag,
      which GNOME passes on to Wayland programs. Not tried yet.
@@ -431,6 +435,7 @@ instance directory.
 | `Sources/Topwork/Instance.swift` | Instance directory and `config.json` |
 | `Sources/Topwork/VMConfig.swift` | Builds the `VZVirtualMachineConfiguration` |
 | `Sources/Topwork/PortForwarder.swift` | Forwarded ports: listens on the Mac, carries connections to the guest agent over vsock |
+| `Sources/Topwork/FileSender.swift` | Sends dropped files to the guest over vsock |
 | `Sources/Topwork/Manager.swift` | Manager window (SwiftUI), instance list, starting and stopping VM processes |
 | `Sources/Topwork/ImagePreparer.swift` | Image download, seed ISO |
 | `Sources/Topwork/QCOW2.swift` | qcow2 to raw conversion |
@@ -443,6 +448,7 @@ instance directory.
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
 | `guest/multipass-desktop-agent.py` | Guest agent and its systemd unit; connects to the host over vsock. Answers pings, sets the clock, asks for a shutdown, carries forwarded ports |
 | `guest/multipass-desktop-poweroff.*` | The units that shut Ubuntu down when the agent, which has no privileges, asks |
+| `guest/multipass-desktop-session-agent.py` | The agent's part that runs as the logged-in user (a systemd user unit): receives dropped files |
 | `guest/install-agent.sh` | Installs or updates the agent in an existing VM |
 | `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
 | `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |

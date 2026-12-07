@@ -818,9 +818,10 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
                 window.orderFront(nil)
             } else {
                 // The program was just asked for: it comes to the front and takes the keyboard.
-                NSApp.activate(ignoringOtherApps: true)
+                // Only this window: the other programs' windows stay where they are.
                 window.makeKeyAndOrderFront(nil)
                 window.makeFirstResponder(view)
+                LinuxApps.activateKeyWindowOnly()
             }
         }
         // The Mac's shadow follows the picture's outline, which changes with it.
@@ -1463,7 +1464,6 @@ final class LinuxApps {
                 }
                 // A program that shows no window (or takes very long) does not keep the notice up.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 45) { notice.close() }
-                NSApp.activate(ignoringOtherApps: true)
             }
         }
         attempt()
@@ -1527,8 +1527,8 @@ final class LinuxApps {
                 let mine = sessions.filter { $0.launcher == pid }
                 guard !mine.isEmpty else { return }
                 log("Apps: launcher \(pid) chosen: its \(mine.count) program(s) come to the front")
-                NSApp.activate(ignoringOtherApps: true)
                 mine.forEach { $0.raise() }
+                LinuxApps.activateKeyWindowOnly()
             } else if fields.count == 2, fields[0] == "quit", let pid = pid_t(fields[1]) {
                 sessions.filter { $0.launcher == pid }.forEach { $0.closeWindows() }
             } else if words.count == 3, words[0] == "run" || words[0] == "rungpu", let scale = Int(words[1]) {
@@ -1571,6 +1571,15 @@ final class LinuxApps {
 
 /// A small panel in the middle of the screen while a Linux program is on its way: the
 /// machine may have to start first, and the program takes a moment to draw.
+extension LinuxApps {
+    /// Makes this process the active app. Activation brings the key window forward, so
+    /// the window meant must be key before this: all Linux programs of a machine are
+    /// windows of one process, and the one used last would come up instead.
+    static func activateKeyWindowOnly() {
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 final class LaunchNotice {
     private let panel: NSPanel
     private let label = NSTextField(labelWithString: "")

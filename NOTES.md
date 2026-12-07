@@ -1402,3 +1402,13 @@ its file's name added: "Terminal" (`org.gnome.Terminal`) and "Terminal (Ptyxis)"
 entries with `Hidden`, with `OnlyShowIn`/`NotShowIn` that exclude `ubuntu:GNOME`, and
 with a `TryExec` that is not installed. Ptyxis, though `DBusActivatable`, opens from its
 `Exec` line in the program's own session.
+
+### Opening a program does not raise the others
+
+All Linux programs of a machine are windows of one process. Making that process the
+active app brings its key window forward, and while a program was loading the key window
+was still the one used last: opening Text Editor brought Terminal up with the notice.
+The process is now activated only after the new window (or, for a Dock click, the
+program's own window) has been made key, and not at all for the notice, which is a
+floating panel. `NSRunningApplication.activate` without `ignoringOtherApps` is not an
+alternative: macOS refuses it when another app is active, and the window opens behind.

@@ -33,6 +33,7 @@ Everything in this README was run on one machine only:
 | Guest | Ubuntu 26.04.1 LTS arm64 (the `resolute` cloud image, same setup), kernel 7.0.0-44-generic, GNOME 50 on Wayland, Mesa 26.2.4 |
 | Guest (Vulkan option) | Ubuntu 26.04.1 with kernel 7.3.0-10-generic from `resolute-proposed`, Mesa 26.2.4: `vulkaninfo` and `vkcube` only |
 | OpenGL in the guest | 4.1 core and compatibility, ES 3.0. Run: glmark2, Firefox with WebGL 2, GTK 4 apps, SuperTuxKart (ES 3.0), Stellarium (4.1 core), and 9,196 piglit tests for OpenGL 3.0 to 4.1 (7,334 pass, 1,366 fail, none crashes the VM) |
+| By hand, 0.3.0 | On a new 26.04 VM made in the manager: a chosen password and login with it, files dropped on the window with the mouse and the notification in Ubuntu, the shared folder, closing the lid and opening it again, closing the window (clean shutdown), the About panel |
 | Port forwarding | `curl` on the Mac to Python's `http.server` in 24.04 and 26.04 guests; the manager's buttons for it were not clicked by hand |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer main (commit 7b0f9d6), MoltenVK 1.4.2 |
 
@@ -46,15 +47,13 @@ Not tested, so do not rely on it:
 - **Other Ubuntu releases and other distributions.** The cloud-init setup is written for
   24.04 and 26.04.
 - **Building with Xcode.**
-- **Use by hand since the manager was added.** That work was checked with the screen locked,
-  through logs, SSH and pictures rendered off screen. Clicking through the manager and
-  typing in a GPU-accelerated VM still need a person. On 26.04 nobody has logged in by hand
-  at all: install, login screen, desktop scale, OpenGL, clipboard, microphone device, shared
-  folder, resize and shutdown were checked with commands, with automatic login switched on.
-  Before that, with the framework's display and a single VM, a person logged in, typed,
-  resized the window and heard the guest's sound on the Mac; the clipboard, the microphone
-  and shared folders were checked with commands over SSH. Details are in
-  [NOTES.md](NOTES.md).
+- **Much of the use by hand.** Most checks were made with the screen locked, through logs,
+  SSH and pictures rendered off screen. What a person did by hand is in the table above
+  and in [NOTES.md](NOTES.md); the manager's port-forwarding buttons, the microphone in a
+  recording program and Ubuntu 24.04 with the GPU device have not had a person in front of
+  them.
+- **The disk image on a second Mac.** Gatekeeper accepts it here as notarized; opening a
+  downloaded copy on another Mac was not tried.
 
 ## Install (no developer tools needed)
 
@@ -64,9 +63,11 @@ Download `Topwork.dmg` from the
 Silicon; see above for what was tested) are:
 
 1. Open the disk image and drag the app to Applications.
-2. The app is signed ad hoc, not with a Developer ID, and is not notarized. macOS blocks the
-   first launch of a copy that was downloaded or sent over the network. Either open it once,
-   then allow it under System Settings > Privacy & Security > "Open Anyway", or run
+2. Open it. From version 0.3.0 the app is signed with a Developer ID and notarized by
+   Apple, so macOS opens it without objection. (0.2.0 and earlier were signed ad hoc and
+   needed System Settings > Privacy & Security > "Open Anyway" on first launch.) A disk
+   image you build yourself is signed ad hoc unless your keychain has a Developer ID
+   certificate; on another Mac it then needs "Open Anyway", or
    `xattr -dr com.apple.quarantine "/Applications/Topwork.app"`.
 
 The app carries everything it needs: the two libraries outside macOS it uses (libepoxy and

@@ -182,8 +182,8 @@ or the `portForwards` key of the VM's `config.json` (see "Instance state").
 
 ## Roadmap
 
-The list is in five parts: desktop integration, Linux programs as Mac windows, what cannot
-be done today, what is worth trying later, and smaller gaps.
+The list is in six parts: desktop integration, Linux programs as Mac windows, what cannot
+be done today, what is worth trying later, further optimizations, and smaller gaps.
 
 ### Next: desktop integration
 
@@ -308,6 +308,29 @@ the GPU changes stay a patch here. NOTES.md has the measurements and the finding
 5. **Sending the virglrenderer changes upstream.** The app carries one patch for Apple's
    OpenGL. Parts of it would help any virglrenderer user on macOS.
 6. **Other Macs and macOS versions.** Everything was run on one Apple M5 with macOS 27.0.
+
+### Further optimizations
+
+For the last pass, when the product is more finished. Not started on purpose.
+
+**Memory of the guest.** Measured on the 26.04 machine with 4 GB and no program open
+(NOTES.md, "Where the guest's memory goes"): about 1.6 GB goes to things the programs do
+not need.
+
+1. The crash-dump reservation. Ubuntu 26.04 has `kdump-tools` on by default, and the kernel
+   keeps 512 MB aside for it at boot, so a 4 GB machine reports 3.3 GB. Remove it in the
+   setup of new machines (and offer it for existing ones). Cost: no kernel crash dumps.
+2. The desktop when only programs are wanted. A machine started for its programs still
+   starts the login screen, and with automatic login a whole GNOME session (about 1.1 GB).
+   Start the desktop only for Show Desktop and stop it for Hide Desktop. Needs the guest
+   agent to switch between the two.
+3. Compressed swap in memory (zram). There is no swap, so when memory runs out everything
+   stalls at once.
+4. Smaller ones: the runner keeps the image library loaded for icons (51 MB), and each
+   program has its own session bus and notification helper.
+
+**Not measured yet:** how long a program takes to open, cold and warm (Firefox took 28
+seconds once after a restart), and the memory with automatic login off.
 
 ### Smaller gaps
 

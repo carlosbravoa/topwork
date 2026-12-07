@@ -1463,3 +1463,25 @@ program from the built image.
   and `kswapd` at work: a GNOME session was logged in on the desktop (gnome-shell and its
   helpers) besides Ptyxis, Files, Text Editor, snapd installing and Firefox. Not a fault
   of the display path; 4 GB is little for the desktop and the programs together.
+
+### Where the guest's memory goes
+
+Measured on `check2604` (26.04, 4096 MiB, kernel 7.3.0-10) right after a start for its
+programs, with no program open. Logged for the optimization pass; nothing was changed.
+
+- `MemTotal` is 3,462,896 kB of 4,194,304: the kernel reserves 833 MB at boot, of which
+  512 MB is the crash kernel (`/sys/kernel/kexec_crash_size` = 536870912;
+  `crashkernel=…4G-32G:512M…` on the command line, from `kdump-tools`, which is enabled).
+- `free`: 1870 MB used, 472 free, 1511 available. No swap, no zram.
+- By cgroup (`memory.current`, anonymous part in brackets): `user@1000.service` 2050 MB
+  (1094), of which `session.slice` 1154 (779), `app.slice` 829 (281); `system.slice` 521
+  (270).
+- The GNOME session is there because automatic login is on in this machine
+  (`/etc/gdm3/custom.conf`; not set by Topwork's files). Largest: gnome-shell 207 MB PSS
+  (242 MB anonymous in its service), the desktop icons extension 63, mutter-x11-frames 50,
+  Xwayland 42, four evolution processes about 130, two gjs services 57, ibus about 75.
+- Topwork's part: `topwork-apps.service` 76 MB anonymous (wdrun.py 51 MB PSS, wdnotify.py
+  24).
+- When Firefox felt sluggish, earlier the same day: 66 MB free, 487 available, `kswapd`
+  busy, with the desktop session, Ptyxis, Files, Text Editor, snapd installing and Firefox.
+- Not measured: the same with automatic login off (only the login screen).

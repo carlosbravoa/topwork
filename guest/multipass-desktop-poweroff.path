@@ -1,0 +1,10 @@
+[Unit]
+Description=Topwork: shut down when the host asks for it
+
+[Path]
+# The guest agent has no privileges. It asks for a shutdown by creating one of these files.
+PathExists=/run/multipass-desktop-agent/poweroff
+PathExists=/run/multipass-desktop-agent/poweroff-now
+
+[Install]
+WantedBy=multi-user.target

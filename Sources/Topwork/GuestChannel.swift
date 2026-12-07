@@ -5,7 +5,8 @@ import Virtualization
 ///
 /// The host listens and the guest connects, so the agent can come and go (boot, restart)
 /// without the host having to poll. The protocol is one command or reply per line of text.
-/// For now the only exchange is `ping` and `pong`.
+/// The commands are `ping`, `time <seconds since 1970>` and `poweroff`; the agent's file
+/// describes them.
 ///
 /// Everything here runs on the main queue, which is also the VM's queue.
 final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
@@ -42,6 +43,21 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
         send("ping")
     }
 
+    /// Gives the guest the Mac's clock. The guest's stops while the VM is paused.
+    func sendTime() {
+        guard isConnected else { return }
+        send(String(format: "time %.3f", Date().timeIntervalSince1970))
+    }
+
+    /// Asks the agent to shut Ubuntu down. Returns false if no agent is connected.
+    /// `now` overrides programs in Ubuntu that hold the shutdown back.
+    @discardableResult
+    func requestPowerOff(now: Bool = false) -> Bool {
+        guard isConnected else { return false }
+        send(now ? "poweroff now" : "poweroff")
+        return isConnected
+    }
+
     // MARK: VZVirtioSocketListenerDelegate
 
     func listener(
@@ -60,6 +76,7 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
         readSource = source
 
         ping()
+        sendTime()
         return true
     }
 
@@ -101,6 +118,8 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
             let elapsed = pingSentAt.map { String(format: " (%.1f ms)", Date().timeIntervalSince($0) * 1000) }
             log("Guest channel: received pong\(elapsed ?? "")")
             pingSentAt = nil
+        case _ where line.hasPrefix("time ") || line.hasPrefix("poweroff "):
+            log("Guest channel: received \(line)")
         default:
             log("Guest channel: received unknown line \"\(line)\"")
         }

@@ -7,7 +7,9 @@ import Virtualization
 /// object is the owner of both. The VM runs on the main queue.
 final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     /// How long the guest gets to shut down before it is stopped by force.
-    static let shutdownTimeout: TimeInterval = 30
+    static let shutdownTimeout: TimeInterval = 90
+    /// How long before the guest is told to shut down whatever its programs say.
+    static let insistAfter: TimeInterval = 20
 
     let window: NSWindow
     /// Called once the VM has stopped for any reason.
@@ -17,6 +19,7 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var vm: VZVirtualMachine?
     private var forceStopTimer: Timer?
+    private var insistTimer: Timer?
     private var retina = true
     /// True while the VM is paused because the Mac is asleep, not because the user paused it.
     private var pausedForSleep = false
@@ -100,9 +103,11 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         guard pausedForSleep, let vm else { return }
         pausedForSleep = false
         guard vm.canResume else { return }
-        vm.resume { result in
+        vm.resume { [self] result in
             switch result {
-            case .success: log("Host woke up: VM resumed")
+            case .success:
+                log("Host woke up: VM resumed")
+                self.guestChannel.sendTime()
             case .failure(let error): log("Resume after wake failed: \(error.localizedDescription)")
             }
         }
@@ -258,21 +263,40 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
         guard forceStopTimer == nil else { return }
 
         if vm.state == .paused {
-            vm.resume { _ in }
+            vm.resume { [self] _ in askGuestToShutDown(vm) }
+        } else {
+            askGuestToShutDown(vm)
         }
-        do {
-            try vm.requestStop()
-            log("Asked the guest to shut down")
-        } catch {
-            log("requestStop failed (\(error.localizedDescription)), stopping by force")
-            forceStop()
-            return
-        }
-        forceStopTimer = Timer.scheduledTimer(
-            withTimeInterval: Self.shutdownTimeout, repeats: false
-        ) { [weak self] _ in
+        // In the common run loop modes, so that it also fires while the app is quitting.
+        let timer = Timer(timeInterval: Self.shutdownTimeout, repeats: false) { [weak self] _ in
             log("Guest did not shut down in \(Int(Self.shutdownTimeout)) s, stopping by force")
             self?.forceStop()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        forceStopTimer = timer
+        // A program in Ubuntu can hold a shutdown back (unsaved work, a package being
+        // installed). Overriding it is still a normal shutdown, and better than a power cut.
+        let insist = Timer(timeInterval: Self.insistAfter, repeats: false) { [weak self] _ in
+            guard let self, isRunning else { return }
+            if guestChannel.requestPowerOff(now: true) {
+                log("Guest still running after \(Int(Self.insistAfter)) s, asked again without waiting for its programs")
+            }
+        }
+        RunLoop.main.add(insist, forMode: .common)
+        insistTimer = insist
+    }
+
+    /// Two requests, because neither is enough alone. The agent starts a normal shutdown at
+    /// once, but an older agent does not know the command. The power button reaches every
+    /// guest, but with a user logged in GNOME answers it with a dialog that waits 60 s.
+    private func askGuestToShutDown(_ vm: VZVirtualMachine) {
+        let agentAsked = guestChannel.requestPowerOff()
+        do {
+            try vm.requestStop()
+            log("Asked the guest to shut down" + (agentAsked ? "" : " (power button only, no agent)"))
+        } catch {
+            log("requestStop failed: \(error.localizedDescription)")
+            if !agentAsked { forceStop() }
         }
     }
 
@@ -294,8 +318,11 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
                 if case .failure(let error) = result { log("Pause failed: \(error.localizedDescription)") }
             }
         } else if vm.canResume {
-            vm.resume { result in
-                if case .failure(let error) = result { log("Resume failed: \(error.localizedDescription)") }
+            vm.resume { [self] result in
+                switch result {
+                case .success: guestChannel.sendTime()
+                case .failure(let error): log("Resume failed: \(error.localizedDescription)")
+                }
             }
         }
     }
@@ -306,6 +333,8 @@ final class VMWindow: NSObject, NSWindowDelegate, VZVirtualMachineDelegate {
     private func reportStopped() {
         forceStopTimer?.invalidate()
         forceStopTimer = nil
+        insistTimer?.invalidate()
+        insistTimer = nil
         guard !stoppedReported else { return }
         stoppedReported = true
         onStopped?()

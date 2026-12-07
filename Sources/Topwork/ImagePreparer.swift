@@ -145,6 +145,10 @@ struct ImagePreparer {
             .replacingOccurrences(of: "@@AGENT_B64@@", with: try base64("multipass-desktop-agent.py"))
             .replacingOccurrences(
                 of: "@@AGENT_UNIT_B64@@", with: try base64("multipass-desktop-agent.service"))
+            .replacingOccurrences(
+                of: "@@POWEROFF_PATH_B64@@", with: try base64("multipass-desktop-poweroff.path"))
+            .replacingOccurrences(
+                of: "@@POWEROFF_UNIT_B64@@", with: try base64("multipass-desktop-poweroff.service"))
 
         let staging = fm.temporaryDirectory
             .appendingPathComponent("cidata-\(UUID().uuidString)", isDirectory: true)

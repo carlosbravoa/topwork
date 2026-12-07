@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var vmWindow: VMWindow!
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
+    /// True once macOS was told that the quit goes on when the guest has stopped.
+    private var quitPending = false
     private var ownsPIDFile = false
     /// Keeps App Nap away: a VM has to keep its timing when the window is hidden or the
     /// screen is locked.
@@ -25,8 +27,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = makeMenu()
         vmWindow = VMWindow(title: "\(instanceName) — Ubuntu")
         vmWindow.onStopped = { [weak self] in
-            self?.readyToQuit = true
-            NSApp.terminate(nil)
+            guard let self else { return }
+            readyToQuit = true
+            if quitPending {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            } else {
+                NSApp.terminate(nil)
+            }
         }
         vmWindow.show()
         NSApp.activate(ignoringOtherApps: true)
@@ -118,8 +125,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if readyToQuit || !vmWindow.isRunning { return .terminateNow }
+        // Not a refusal: that would also cancel a logout or shutdown of the Mac. The quit
+        // goes on when the guest has stopped.
+        quitPending = true
         vmWindow.requestShutdown()
-        return .terminateCancel
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -134,10 +144,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         for number in [SIGINT, SIGTERM] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
+            // Through the run loop, not from this block: `terminate` waits inside itself for
+            // the guest to stop, and the main queue would stand still for that long.
+            source.setEventHandler {
+                RunLoop.main.perform(inModes: [.common]) { NSApp.terminate(nil) }
+            }
             source.resume()
             signalSources.append(source)
         }
+        // For tests without a screen: `kill -TSTP` pauses the VM or resumes it, like the menu.
+        signal(SIGTSTP, SIG_IGN)
+        let pause = DispatchSource.makeSignalSource(signal: SIGTSTP, queue: .main)
+        pause.setEventHandler { [weak self] in self?.vmWindow.togglePause() }
+        pause.resume()
+        signalSources.append(pause)
     }
 
     // MARK: Menu

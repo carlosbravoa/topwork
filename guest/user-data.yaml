@@ -53,7 +53,7 @@ write_files:
   - path: /etc/wireplumber/main.lua.d/51-multipass-desktop-audio.lua
     encoding: b64
     content: @@AUDIO_RULE_B64@@
-  # Guest agent stub: answers the host's ping over vsock.
+  # Guest agent: the host's channel into Ubuntu, over vsock.
   - path: /usr/local/bin/multipass-desktop-agent
     permissions: "0755"
     encoding: b64
@@ -61,6 +61,12 @@ write_files:
   - path: /etc/systemd/system/multipass-desktop-agent.service
     encoding: b64
     content: @@AGENT_UNIT_B64@@
+  - path: /etc/systemd/system/multipass-desktop-poweroff.path
+    encoding: b64
+    content: @@POWEROFF_PATH_B64@@
+  - path: /etc/systemd/system/multipass-desktop-poweroff.service
+    encoding: b64
+    content: @@POWEROFF_UNIT_B64@@
   - path: /etc/multipass-desktop/scale
     content: "@@DISPLAY_SCALE@@\n"
 
@@ -94,6 +100,7 @@ runcmd:
   - systemctl set-default graphical.target
   - systemctl daemon-reload
   - systemctl --global enable multipass-desktop-scale.service
+  - systemctl enable --now multipass-desktop-poweroff.path
   - systemctl enable --now multipass-desktop-agent.service
 
 power_state:

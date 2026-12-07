@@ -84,7 +84,10 @@ Opening the app shows the list of virtual machines.
   That took 10 to 13 minutes here; the window shows the text console meanwhile.
 - **Start / Show Window / Shut Down** for the selected VM. Each VM runs in its own process
   with its own Dock icon and window, so the manager can be closed while VMs run. Closing a VM
-  window or Shut Down asks the guest to shut down, and stops it by force after 30 seconds.
+  window, Shut Down or quitting asks Ubuntu to shut down. If a program in Ubuntu holds that
+  back, the app asks again after 20 seconds in a way programs cannot refuse, and stops the
+  VM by force only after 90 seconds. Logging out of the Mac waits for this. After a pause,
+  and after the Mac wakes from sleep, the app sets Ubuntu's clock.
 - **Resources**: CPUs, memory and disk size. Changes apply at the next start; the disk can
   only grow.
 - **Shared Folders**: add or remove folders of the Mac. They appear in the guest under
@@ -119,15 +122,15 @@ on the Mac's port and carries every connection into the guest.
 
 VMs created with version 0.1.0 have an older agent. For them the connection goes to the
 guest's network address instead, which reaches only servers that listen on all addresses.
-To update the agent in such a VM, copy `multipass-desktop-agent.py` and
-`multipass-desktop-agent.service` from `Topwork.app/Contents/Resources/guest/` into the
-VM's shared folder and run this in Ubuntu:
+To update the agent in such a VM, copy the folder `Topwork.app/Contents/Resources/guest`
+into the VM's shared folder and run this in Ubuntu:
 
 ```bash
-sudo install -m 755 ~/Host/multipass-desktop-agent.py /usr/local/bin/multipass-desktop-agent
-sudo install -m 644 ~/Host/multipass-desktop-agent.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl restart multipass-desktop-agent
+sudo sh ~/Host/guest/install-agent.sh
 ```
+
+The same update gives an older VM the clock correction after a pause and the quicker
+shutdown (see "Using the app").
 
 Without the manager: `Topwork.app/Contents/MacOS/Topwork --forward <vm> <ubuntu port> [mac port]`,
 or the `portForwards` key of the VM's `config.json` (see "Instance state").
@@ -141,19 +144,14 @@ it, what cannot be done today, what is worth trying later, and smaller gaps.
 
 In this order. Each item ends with a test on `check2404` and `check2604`.
 
-1. **Sleep, wake and the rest of the VM's life.** The pause on sleep and resume on wake
-   were added after a hang but never ran through a real sleep.
-   - Close the lid with a VM running, for a minute and for a night. Needs someone at the
-     Mac. Check the log lines, the guest, sound, the network, shared folders and forwarded
-     ports afterwards.
-   - The guest clock falls behind by the length of the pause. The guest agent runs as a
-     system service, so the app can send the time on resume and the agent can set it.
-   - Quitting the app, logging out or shutting down the Mac with VMs running: ask the guest
-     to shut down and wait, instead of cutting its power.
-   - "Shut Down Guest" sometimes times out with a user logged in to GNOME. Find the cause
-     (the suspect is GNOME's own confirmation), and send the request through the agent if
-     the power button is not enough.
-   - Moving the window between a Retina and a plain display, and unplugging a display.
+1. **Sleep and wake, tested for real.** Done so far: the app sets the guest clock after
+   every pause, shuts the guest down properly when it quits, and no longer blocks a logout
+   or shutdown of the Mac. Still to do, and it needs someone at the Mac:
+   - Close the lid with a VM running, for a minute and for a night. Check the log lines
+     ("Host is going to sleep: VM paused", "Host woke up: VM resumed", "time ok"), the
+     guest, sound, the network, shared folders and forwarded ports afterwards.
+   - Log out of the Mac and shut it down with a VM running; the guest should stop cleanly.
+   - Move the window between a Retina and a plain display, and unplug a display.
 2. **Drag and drop of files.**
    - Stage 1, Mac to Ubuntu: dropping files on the VM window sends them over the guest
      channel to `~/Downloads` and shows a notification in Ubuntu.
@@ -321,6 +319,7 @@ Aids for development and for testing without a screen:
 | `<binary> --convert-qcow2 <image> <raw>` | Runs the built-in qcow2 converter |
 | `kill -USR1 <VM pid>` | Writes the current frame to `frame.png` in the instance directory (GPU device only) |
 | `kill -USR2 <VM pid>` | Cycles the VM window through test sizes |
+| `kill -TSTP <VM pid>` | Pauses the VM, or resumes it, like the menu |
 
 ## Booting a copy of a Multipass instance
 
@@ -442,7 +441,9 @@ instance directory.
 | `Sources/Topwork/main.swift` | Manager or VM mode, app delegates and menus |
 | `guest/user-data.yaml` | cloud-init template |
 | `guest/multipass-desktop-scale.py` | Guest helper that keeps the GNOME scale across resizes |
-| `guest/multipass-desktop-agent.py` | Guest agent stub and its systemd unit; connects to the host over vsock |
+| `guest/multipass-desktop-agent.py` | Guest agent and its systemd unit; connects to the host over vsock. Answers pings, sets the clock, asks for a shutdown, carries forwarded ports |
+| `guest/multipass-desktop-poweroff.*` | The units that shut Ubuntu down when the agent, which has no privileges, asks |
+| `guest/install-agent.sh` | Installs or updates the agent in an existing VM |
 | `guest/multipass-desktop-scale.desktop`, `.service` | Start the scale helper: autostart entry (24.04) and systemd user unit (26.04) |
 | `guest/51-multipass-desktop-audio.lua`, `.conf` | WirePlumber rule that exposes the microphone, for WirePlumber 0.4 (24.04) and 0.5 (26.04) |
 | `scripts/` | `guest-ip.sh` and `guest-ssh.sh`, used by `make ip` and `make ssh`; `build-virglrenderer.sh`; `make-icon.swift` |

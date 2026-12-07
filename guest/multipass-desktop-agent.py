@@ -3,9 +3,15 @@
 
 Talks to the host app over virtio-vsock, in two ways:
 
-- It connects to the host and answers one command per line. The only command is `ping`,
-  answered with `pong`. The host listens and the guest connects, so this keeps retrying
-  until the host is there, and reconnects if the connection drops.
+- It connects to the host and answers one command per line. The host listens and the
+  guest connects, so this keeps retrying until the host is there, and reconnects if the
+  connection drops. The commands:
+    `ping`            answered with `pong`.
+    `time <seconds>`  the host's clock, as seconds since 1970. The guest clock stops while
+                      the VM is paused; this sets it right. Answered with `time ok <change>`.
+    `poweroff`        shuts Ubuntu down, unless a program holds a shutdown inhibitor.
+                      Answered with `poweroff ok`, which only says that it was asked for.
+    `poweroff now`    shuts Ubuntu down whatever programs say.
 - It listens for the host's port forwarding. Each connection starts with the line
   `connect <port>`; the agent connects to that port on this machine's loopback address,
   answers `ok` (or `error <reason>` and closes), and then copies bytes both ways. That is
@@ -19,6 +25,7 @@ import time
 PORT = 5000  # GuestChannel.port in the host app
 FORWARD_PORT = 5001  # PortForwarder.guestPort in the host app
 RETRY_SECONDS = 2
+POWEROFF_REQUEST = "/run/multipass-desktop-agent/poweroff"
 
 
 def log(message):
@@ -33,8 +40,40 @@ def serve(connection):
                 stream.write("pong\n")
                 stream.flush()
                 log("ping received, pong sent")
+            elif command.startswith("time "):
+                stream.write(set_time(command[5:]) + "\n")
+                stream.flush()
+            elif command in ("poweroff", "poweroff now"):
+                stream.write(power_off(command.endswith("now")) + "\n")
+                stream.flush()
             elif command:
                 log(f"unknown command: {command!r}")
+
+
+def set_time(text):
+    """Sets the clock to the host's, unless it is already within half a second."""
+    try:
+        host = float(text)
+        change = host - time.time()
+        if abs(change) > 0.5:
+            time.clock_settime(time.CLOCK_REALTIME, host)
+            log(f"clock set, it was {change:+.1f} s off")
+        return f"time ok {change:+.3f}"
+    except (ValueError, OSError) as error:
+        log(f"could not set the clock: {error}")
+        return f"time error {error}"
+
+
+def power_off(now):
+    """Asks systemd for a shutdown through multipass-desktop-poweroff.path."""
+    try:
+        with open(POWEROFF_REQUEST + ("-now" if now else ""), "w"):
+            pass
+        log("shutdown requested by the host" + (", ignoring inhibitors" if now else ""))
+        return "poweroff ok"
+    except OSError as error:
+        log(f"could not request the shutdown: {error}")
+        return f"poweroff error {error}"
 
 
 def read_line(connection, limit=200):

@@ -328,6 +328,41 @@ work, but that was not confirmed. A forced stop is a power cut for the guest. Th
 instance booted cleanly afterwards (3.1 s, `systemctl is-system-running` says `running`, no
 ext4 errors in the kernel log).
 
+**Later: the cause and the fix.** A program holding a shutdown inhibitor blocks the power
+button; `systemd-inhibit --what=shutdown --mode=block` reproduces it on 26.04 (the VM was
+still running 20 s after the request). Without an inhibitor the power button shuts a
+logged-in GNOME session down in 4 s, so GNOME's own dialog is not the cause. On 26.04 an
+inhibitor also blocks `systemctl poweroff` run as root; on 24.04 it did not.
+
+What the app does now (`VMWindow.requestShutdown`):
+
+1. At once: `poweroff` to the guest agent and the power button. Both, because an old agent
+   does not know the command.
+2. After 20 s: `poweroff now`, which runs `systemctl poweroff --check-inhibitors=no`. Still
+   a normal shutdown: services stop and disks are synced.
+3. After 90 s: forced stop.
+
+The agent stays without privileges (`DynamicUser`). It creates a file in its runtime
+directory; `multipass-desktop-poweroff.path` sees it and starts a root service that removes
+the file and calls `systemctl`. Its only added privilege is `CAP_SYS_TIME`, for the clock.
+
+Measured, user logged in: 4 s on 24.04 and 26.04; 24 s on 26.04 with an inhibitor (before:
+forced stop at the timeout); the journal of the previous boot ends with "Reached target
+poweroff.target".
+
+**Quitting.** `applicationShouldTerminate` used to answer "cancel", which also cancels a
+logout or shutdown of the Mac. It now answers "later" and confirms when the guest has
+stopped. Two traps: timers must be in the common run loop modes to fire during that wait,
+and `NSApp.terminate` must not be called from a block on the main dispatch queue, because
+it waits inside itself and nothing else on that queue runs (the quit signal did that; the
+guest stopped but the app never noticed). A real logout of the Mac is not tested yet.
+
+**Clock.** The guest clock stops while the VM is paused. On every resume, and when the
+agent connects, the app sends `time <seconds>` and the agent sets the clock if it is more
+than half a second off. Measured with `kill -TSTP`: 25.0 s and 12.0 s pauses corrected at
+the moment of resume. The sleep and wake notifications themselves have still not fired in
+a test.
+
 ## Fresh-instance check
 
 A second instance, `fresh`, was created from the committed code to prove that cloud-init

@@ -7,6 +7,11 @@ ExecStart=/usr/local/bin/multipass-desktop-agent
 Restart=always
 RestartSec=2
 DynamicUser=yes
+# The only privilege: setting the clock, which falls behind while the VM is paused.
+AmbientCapabilities=CAP_SYS_TIME
+CapabilityBoundingSet=CAP_SYS_TIME
+# Holds the file that asks multipass-desktop-poweroff.path for a shutdown.
+RuntimeDirectory=multipass-desktop-agent
 RestrictAddressFamilies=AF_VSOCK AF_UNIX AF_INET AF_INET6
 
 [Install]

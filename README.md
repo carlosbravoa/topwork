@@ -164,8 +164,8 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
    - Move the window between a Retina and a plain display, and unplug a display.
 2. **Drag and drop of files.**
    - Stage 1, Mac to Ubuntu: done. Dropped files go to `~/Downloads` and Ubuntu shows a
-     notification. The copying was tested with `--send`; a drop with the mouse on the
-     window was not, and neither was the notification seen.
+     notification. Tested with `--send`, and Carlos confirmed a drop with the mouse on a
+     new 26.04 virtual machine. Whether the notification appeared was not reported.
    - Stage 2, the drop lands on the program under the pointer: probably not possible on
      the GNOME desktop. Thought through, not tried: while something is dragged on the Mac,
      the VM's view gets no pointer events, so Ubuntu's pointer does not follow; and a drag

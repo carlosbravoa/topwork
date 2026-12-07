@@ -907,8 +907,9 @@ desktop notification. It is the place for the next stages of drag and drop.
 Tested with `--send` on 24.04 and 26.04: a file with spaces and `%` in its name, a folder
 with a subfolder and accented names, a 400 MB file (about one second, same SHA-256), the
 same items a second time (they get " (2)"), a path that does not exist (reported).
-Not tested: a real drop with the mouse, because the Mac's screen was locked, and whether
-the notification appears.
+Later the same day Carlos created a 26.04 VM from the base image with a password of his
+own, logged in with it, dropped files on the window with the mouse and used the shared
+folder: all worked. Whether the notification appeared was not reported.
 
 ## Spike: Linux programs as Mac windows
 

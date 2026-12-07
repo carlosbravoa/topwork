@@ -921,7 +921,7 @@ checked"). Nobody has yet looked at the windows on a real screen.
 **To try it.** The VM must be running (start it from the manager) and built from this
 tree (`make build`). The guest must have been created by Topwork with GPU acceleration.
 
-    scripts/apps-setup.sh check2604          # once per boot of the VM; first time ~1 min
+    scripts/apps-setup.sh check2604          # once per VM (again after changes); ~1 min
     A=build/Topwork.app/Contents/MacOS/Topwork
     $A --apps check2604 list                 # installed programs: name<TAB>command
     $A --apps check2604 rungpu 2 firefox
@@ -931,8 +931,9 @@ tree (`make build`). The guest must have been created by Topwork with GPU accele
 `2` is the scale (pixels per point; 2 for a Retina screen). `apps-setup.sh` copies
 `spike/apps/` to the guest and runs `install.sh` there: build tools, a clone of Finestra at
 commit 0cf0304 with `wdcomp-gpu.patch` applied, the user added to the `render` group, and
-`wdrun.py` started. Nothing is installed as a service; after a reboot of the VM the script
-is run again (a few seconds).
+`wdrun.py` installed as a service of the user (`topwork-apps.service`, with lingering, so
+it starts at boot without a login). After a reboot of the VM the programs open without
+running the script again (checked). Its output: `journalctl --user -u topwork-apps`.
 
 **How it is put together.** In the guest, `wdrun.py` listens on vsock port 5003 as the
 user. The host sends `run <scale> <command>` or `rungpu <scale> <command>`; the script

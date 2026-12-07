@@ -4,7 +4,8 @@
 # when the patch changed and restarts the runner.
 #
 # It builds Finestra's headless compositor (wdcomp) with this spike's patch, lets the user
-# draw on the GPU without a desktop session, and starts wdrun.py for the current boot.
+# draw on the GPU without a desktop session, and installs wdrun.py as a service of the
+# user that starts at boot. Its output is in `journalctl --user -u topwork-apps`.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 home="$HOME/.local/share/topwork-apps"
@@ -42,9 +43,25 @@ fi
 cp "$here/wdrun.py" "$home/wdrun.py"
 for pid in $(pgrep -u "$USER" -f 'wdrun[.]py' || true); do kill "$pid" 2>/dev/null || true; done
 pkill -u "$USER" -x wdcomp 2>/dev/null || true
-sleep 0.5
-# `sg render` gives the runner the new group without a new login.
-WDCOMP="$home/finestra/compositor/build/wdcomp" setsid nohup sg render -c "python3 '$home/wdrun.py'" \
-    > "$home/wdrun.log" 2>&1 < /dev/null &
+
+# The runner as a service of the user, started at boot whether or not anybody logs in
+# (lingering). `sg render` gives it the group even before the next login knows of it.
+mkdir -p "$HOME/.config/systemd/user"
+cat > "$HOME/.config/systemd/user/topwork-apps.service" <<UNIT
+[Unit]
+Description=Topwork: starts Linux programs for the Mac (spike)
+
+[Service]
+Environment=WDCOMP=$home/finestra/compositor/build/wdcomp
+ExecStart=/usr/bin/sg render -c "/usr/bin/python3 $home/wdrun.py"
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+sudo loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable -q topwork-apps.service
+systemctl --user restart topwork-apps.service
 sleep 1
-cat "$home/wdrun.log"
+systemctl --user is-active topwork-apps.service

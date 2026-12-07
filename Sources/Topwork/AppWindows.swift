@@ -18,6 +18,12 @@ final class LinuxAppSession: NSObject {
     private let connection: VZVirtioSocketConnection
     private let descriptor: Int32
     private var surfaces: [UInt32: LinuxSurface] = [:]
+    /// Which window each subsurface is drawn in.
+    private var subsurfaceWindow: [UInt32: UInt32] = [:]
+    /// The pointer the program asked for.
+    private(set) var cursor = NSCursor.arrow
+    /// The Mac clipboard as last exchanged with the program, so nothing is sent twice.
+    private var clipboardChange = -1
     private let writeQueue = DispatchQueue(label: "topwork.apps.write")
     var onEnd: (() -> Void)?
     /// Reads a virtio-gpu resource of the guest; set when the app's own GPU device is in use.
@@ -155,21 +161,71 @@ final class LinuxAppSession: NSObject {
         case "X", "H":
             guard p.count >= 4 else { return }
             let id = p.u32(0)
+            if let window = subsurfaceWindow[id] {
+                surfaces[window]?.remove(subsurface: id)
+                subsurfaceWindow[id] = nil
+                return
+            }
             surfaces[id]?.close()
             surfaces[id] = nil
+            subsurfaceWindow = subsurfaceWindow.filter { $0.value != id }
             log("Apps: window \(id) closed")
+        case "S":
+            // A surface inside a window: id, parent, x, y, z, whether it takes the pointer.
+            guard p.count >= 21 else { return }
+            let id = p.u32(0), parent = p.u32(4)
+            var origin = NSPoint(x: Int(Int32(bitPattern: p.u32(8))), y: Int(Int32(bitPattern: p.u32(12))))
+            var windowID = parent
+            if let outer = subsurfaceWindow[parent], let sub = surfaces[outer]?.subsurfaces[parent] {
+                // A subsurface of a subsurface is placed against its parent.
+                windowID = outer
+                origin.x += sub.origin.x
+                origin.y += sub.origin.y
+            }
+            guard let surface = surfaces[windowID] else { return }
+            _ = surface.place(
+                subsurface: id, at: origin, z: Int(Int32(bitPattern: p.u32(16))), takesInput: p[20] != 0)
+            subsurfaceWindow[id] = windowID
         case "F":
-            guard p.count >= 30, let surface = surfaces[p.u32(0)] else { return }
-            surface.draw(
-                x: Int(p.u32(4)), y: Int(p.u32(8)), width: Int(p.u32(12)), height: Int(p.u32(16)),
-                fullWidth: Int(p.u32(20)), fullHeight: Int(p.u32(24)), scale: Int(max(1, p[29])),
-                pixels: p.dropFirst(30))
-            acknowledge(surface.id)
+            guard p.count >= 30 else { return }
+            let id = p.u32(0)
+            let scale = Int(max(1, p[29]))
+            if let surface = surfaces[id] {
+                surface.draw(
+                    x: Int(p.u32(4)), y: Int(p.u32(8)), width: Int(p.u32(12)), height: Int(p.u32(16)),
+                    fullWidth: Int(p.u32(20)), fullHeight: Int(p.u32(24)), scale: scale,
+                    pixels: p.dropFirst(30))
+            } else if let window = subsurfaceWindow[id], let surface = surfaces[window],
+                let sub = surface.subsurfaces[id]
+            {
+                sub.picture.scale = scale
+                if sub.picture.land(
+                    x: Int(p.u32(4)), y: Int(p.u32(8)), width: Int(p.u32(12)), height: Int(p.u32(16)),
+                    fullWidth: Int(p.u32(20)), fullHeight: Int(p.u32(24)), pixels: p.dropFirst(30))
+                {
+                    surface.shown(subsurface: sub)
+                }
+            }
+            // Always answered: the program waits for it before it draws again.
+            acknowledge(id)
             counted(pixels: Int(p.u32(12)) * Int(p.u32(16)))
+        case "R":
+            guard p.count >= 4 else { return }
+            cursor = Self.cursor(shape: p.u32(0))
+            for surface in surfaces.values {
+                surface.window.invalidateCursorRects(for: surface.window.contentView!)
+            }
+        case "Y":
+            // The program copied text: it becomes the Mac's clipboard.
+            let text = String(decoding: p, as: UTF8.self)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            clipboardChange = pasteboard.changeCount
         case "M":
             // The window is in a GPU resource the host already has: read it there.
-            guard p.count >= 34, let surface = surfaces[p.u32(0)], let readResource else { return }
-            let id = surface.id
+            guard p.count >= 34, let readResource else { return }
+            let id = p.u32(0)
             let crop = CGRect(
                 x: Int(p.u32(8)), y: Int(p.u32(12)), width: Int(p.u32(16)), height: Int(p.u32(20)))
             let scale = Int(max(1, p[32]))
@@ -182,6 +238,13 @@ final class LinuxAppSession: NSObject {
                     guard let self else { return }
                     if let cropped, let surface = self.surfaces[id] {
                         surface.draw(image: cropped, scale: scale)
+                        self.counted(pixels: cropped.width * cropped.height)
+                    } else if let cropped, let window = self.subsurfaceWindow[id],
+                        let surface = self.surfaces[window], let sub = surface.subsurfaces[id]
+                    {
+                        sub.picture.scale = scale
+                        sub.picture.set(cropped)
+                        surface.shown(subsurface: sub)
                         self.counted(pixels: cropped.width * cropped.height)
                     } else if cropped == nil {
                         log("Apps: could not read the GPU resource of window \(id)")
@@ -299,6 +362,35 @@ final class LinuxAppSession: NSObject {
         send("G", body)
     }
 
+    /// Gives the program the Mac's clipboard text, if it changed since the last exchange.
+    func offerClipboard() {
+        let pasteboard = NSPasteboard.general
+        guard pasteboard.changeCount != clipboardChange else { return }
+        clipboardChange = pasteboard.changeCount
+        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+        send("Y", Data(text.utf8))
+    }
+
+    /// A cursor-shape-v1 value as the nearest Mac cursor. 0 hides the pointer.
+    private static func cursor(shape: UInt32) -> NSCursor {
+        switch shape {
+        case 0: return NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+        case 2: return .contextualMenu
+        case 4: return .pointingHand
+        case 8: return .crosshair
+        case 9: return .iBeam
+        case 10: return .iBeamCursorForVerticalLayout
+        case 11: return .dragLink
+        case 12: return .dragCopy
+        case 14, 15: return .operationNotAllowed
+        case 16: return .openHand
+        case 13, 17, 32: return .closedHand
+        case 18, 25, 26, 30: return .resizeLeftRight
+        case 19, 22, 27, 31: return .resizeUpDown
+        default: return .arrow
+        }
+    }
+
     // MARK: Tests without a screen
 
     /// Writes every window's picture to `app-<id>.png` in the instance directory.
@@ -309,7 +401,8 @@ final class LinuxAppSession: NSObject {
     }
 
     /// One scripted input line: `click <id> <x> <y>`, `key <id> <evdev code>`,
-    /// `resize <id> <width> <height>`, `scroll <id> <x> <y> <pixels> <steps>`, `close <id>`. Positions are in points.
+    /// `resize <id> <width> <height>`, `scroll <id> <x> <y> <pixels> <steps>`,
+    /// `combo <id> <evdev codes…>`, `offer <id>` (the Mac clipboard), `close <id>`. Positions are in points.
     func script(_ words: [String]) {
         let numbers = words.dropFirst().compactMap { Int($0) }
         guard let first = numbers.first, let surface = surfaces[UInt32(first)] else {
@@ -339,6 +432,13 @@ final class LinuxAppSession: NSObject {
                         surface.id, kind: 4, x: x, y: y, arg: 0, value: Int32(numbers[3] * surface.scale))
                 }
             }
+        case ("offer", 1):
+            offerClipboard()
+        case ("combo", 2...):
+            // combo <id> <evdev code>…: all pressed in order, then released in reverse.
+            sendFocus(surface.id, true)
+            for code in numbers.dropFirst() { sendKey(surface.id, evdev: UInt32(code), pressed: true) }
+            for code in numbers.dropFirst().reversed() { sendKey(surface.id, evdev: UInt32(code), pressed: false) }
         case ("close", 1):
             send("K", u32: [surface.id])
         default:
@@ -347,18 +447,88 @@ final class LinuxAppSession: NSObject {
     }
 }
 
+/// The pixels of one Linux surface: kept whole, updated by rectangles, or replaced by a
+/// picture read from the GPU.
+final class SurfacePicture {
+    private var pixels = Data()
+    private(set) var width = 0
+    private(set) var height = 0
+    private var gpuImage: CGImage?
+    var scale = 1
+
+    var pointSize: NSSize { NSSize(width: width / scale, height: height / scale) }
+
+    /// Lands a rectangle of RGBA pixels. False if it does not fit.
+    func land(
+        x: Int, y: Int, width: Int, height: Int, fullWidth: Int, fullHeight: Int, pixels rectangle: Data
+    ) -> Bool {
+        guard fullWidth > 0, fullHeight > 0, rectangle.count >= width * height * 4,
+            x + width <= fullWidth, y + height <= fullHeight
+        else { return false }
+        if fullWidth != self.width || fullHeight != self.height || gpuImage != nil {
+            pixels = Data(count: fullWidth * fullHeight * 4)
+            self.width = fullWidth
+            self.height = fullHeight
+            gpuImage = nil
+        }
+        pixels.withUnsafeMutableBytes { target in
+            rectangle.withUnsafeBytes { source in
+                for row in 0..<height {
+                    memcpy(
+                        target.baseAddress! + ((y + row) * fullWidth + x) * 4,
+                        source.baseAddress! + row * width * 4, width * 4)
+                }
+            }
+        }
+        return true
+    }
+
+    func set(_ image: CGImage) {
+        gpuImage = image
+        width = image.width
+        height = image.height
+    }
+
+    func image() -> CGImage? {
+        if let gpuImage { return gpuImage }
+        guard width > 0, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+}
+
+/// A surface drawn inside a window at a fixed place: a video, or the page of a browser.
+final class LinuxSubsurface {
+    let id: UInt32
+    let picture = SurfacePicture()
+    let layer = CALayer()
+    /// Top-left corner in the window, in points.
+    var origin = NSPoint.zero
+    var z = 0
+    var takesInput = true
+
+    init(id: UInt32) {
+        self.id = id
+        layer.contentsGravity = .resize
+        layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+    }
+
+    var frame: NSRect { NSRect(origin: origin, size: picture.pointSize) }
+}
+
 /// One Linux window or popup, and the Mac window that shows it.
 final class LinuxSurface: NSObject, NSWindowDelegate {
     let id: UInt32
     let window: NSWindow
-    private(set) var scale = 1
+    let picture = SurfacePicture()
+    var scale: Int { picture.scale }
+    private(set) var subsurfaces: [UInt32: LinuxSubsurface] = [:]
     private weak var session: LinuxAppSession?
     private let view: LinuxSurfaceView
     private let isPopup: Bool
-    private var pixels = Data()
-    private var pixelWidth = 0
-    private var pixelHeight = 0
-    private var gpuImage: CGImage?
     /// The size the program last drew at, in points; a resize to it is not sent back.
     private var drawnSize = NSSize.zero
     private var shown = false
@@ -374,7 +544,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         window = LinuxWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: style,
             backing: .buffered, defer: false)
-        view = LinuxSurfaceView(frame: window.contentLayoutRect)
+        view = LinuxSurfaceView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         super.init()
         window.isReleasedWhenClosed = false
         window.contentView = view
@@ -407,57 +577,41 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         window.orderOut(nil)
     }
 
+    /// The whole content area, title bar strip included: the program draws under it.
+    private var contentSize: NSSize { view.frame.size }
+
     /// Lands a rectangle of RGBA pixels on the window's picture and shows it.
     func draw(
         x: Int, y: Int, width: Int, height: Int, fullWidth: Int, fullHeight: Int, scale: Int,
         pixels rectangle: Data
     ) {
-        guard fullWidth > 0, fullHeight > 0, rectangle.count >= width * height * 4,
-            x + width <= fullWidth, y + height <= fullHeight
+        picture.scale = scale
+        guard picture.land(
+            x: x, y: y, width: width, height: height, fullWidth: fullWidth, fullHeight: fullHeight,
+            pixels: rectangle)
         else { return }
-        self.scale = scale
-        if fullWidth != pixelWidth || fullHeight != pixelHeight {
-            pixels = Data(count: fullWidth * fullHeight * 4)
-            pixelWidth = fullWidth
-            pixelHeight = fullHeight
-        }
-        pixels.withUnsafeMutableBytes { target in
-            rectangle.withUnsafeBytes { source in
-                for row in 0..<height {
-                    memcpy(
-                        target.baseAddress! + ((y + row) * fullWidth + x) * 4,
-                        source.baseAddress! + row * width * 4, width * 4)
-                }
-            }
-        }
-        gpuImage = nil
-        show(image(), width: fullWidth, height: fullHeight)
+        show()
     }
 
     /// Shows a whole picture that came from the GPU.
     func draw(image: CGImage, scale: Int) {
-        self.scale = scale
-        gpuImage = image
-        show(image, width: image.width, height: image.height)
+        picture.scale = scale
+        picture.set(image)
+        show()
     }
 
-    private func show(_ picture: CGImage?, width fullWidth: Int, height fullHeight: Int) {
-        // Without this the layer fades from each frame to the next.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        view.layer?.contents = picture
-        view.layer?.contentsScale = CGFloat(scale)
-        CATransaction.commit()
-
-        let size = NSSize(width: fullWidth / scale, height: fullHeight / scale)
+    private func show() {
+        view.contentLayer.contents = picture.image()
+        let size = picture.pointSize
         if size != drawnSize {
             drawnSize = size
-            if window.contentLayoutRect.size != size {
+            if contentSize != size {
                 // Keep the top-left corner where it is, as a Linux window would.
                 let top = NSPoint(x: window.frame.minX, y: window.frame.maxY)
                 window.setContentSize(size)
                 if !isPopup || shown { window.setFrameTopLeftPoint(top) }
             }
+            view.arrange()
         }
         if !shown {
             shown = true
@@ -465,18 +619,62 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         }
     }
 
-    private func image() -> CGImage? {
-        if let gpuImage { return gpuImage }
-        guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
-        return CGImage(
-            width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: pixelWidth * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    // MARK: Subsurfaces
+
+    func place(subsurface id: UInt32, at origin: NSPoint, z: Int, takesInput: Bool) -> LinuxSubsurface {
+        let sub = subsurfaces[id] ?? LinuxSubsurface(id: id)
+        if subsurfaces[id] == nil {
+            subsurfaces[id] = sub
+            view.layer?.addSublayer(sub.layer)
+        }
+        sub.origin = origin
+        sub.z = z
+        sub.takesInput = takesInput
+        view.arrange()
+        return sub
+    }
+
+    func remove(subsurface id: UInt32) {
+        subsurfaces[id]?.layer.removeFromSuperlayer()
+        subsurfaces[id] = nil
+    }
+
+    func shown(subsurface sub: LinuxSubsurface) {
+        sub.layer.contents = sub.picture.image()
+        view.arrange()
+    }
+
+    /// The subsurface that takes the pointer at a point of the window, topmost first.
+    func subsurface(at point: NSPoint) -> LinuxSubsurface? {
+        subsurfaces.values
+            .filter { $0.takesInput && $0.z > 0 && $0.frame.contains(point) }
+            .max { $0.z < $1.z }
     }
 
     func writePNG(to url: URL) {
-        guard let image = image() else { return }
+        // What the window shows: its own picture with the subsurfaces over and under it.
+        let size = picture.pointSize
+        guard size.width > 0, size.height > 0,
+            let context = CGContext(
+                data: nil, width: picture.width, height: picture.height, bitsPerComponent: 8,
+                bytesPerRow: picture.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        let scale = CGFloat(picture.scale)
+        func paint(_ image: CGImage?, _ frame: NSRect) {
+            guard let image else { return }
+            // Core Graphics has its origin at the bottom left.
+            context.draw(
+                image,
+                in: CGRect(
+                    x: frame.minX * scale, y: (size.height - frame.maxY) * scale,
+                    width: frame.width * scale, height: frame.height * scale))
+        }
+        let subs = subsurfaces.values.sorted { $0.z < $1.z }
+        for sub in subs where sub.z < 0 { paint(sub.picture.image(), sub.frame) }
+        paint(picture.image(), NSRect(origin: .zero, size: size))
+        for sub in subs where sub.z >= 0 { paint(sub.picture.image(), sub.frame) }
+        guard let image = context.makeImage() else { return }
         let bitmap = NSBitmapImageRep(cgImage: image)
         try? bitmap.representation(using: .png, properties: [:])?.write(to: url)
     }
@@ -484,8 +682,10 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     // MARK: NSWindowDelegate
 
     func windowDidResize(_ notification: Notification) {
-        let size = window.contentLayoutRect.size
+        let size = contentSize
+        view.arrange()
         guard size != drawnSize, size.width >= 1, size.height >= 1 else { return }
+        log("Apps: window \(id) resized to \(Int(size.width))x\(Int(size.height)) points")
         session?.send("C", u32: [id, UInt32(size.width), UInt32(size.height)])
     }
 
@@ -495,7 +695,11 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         return false
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { session?.sendFocus(id, true) }
+    func windowDidBecomeKey(_ notification: Notification) {
+        session?.offerClipboard()
+        session?.sendFocus(id, true)
+    }
+
     func windowDidResignKey(_ notification: Notification) { session?.sendFocus(id, false) }
 }
 
@@ -509,14 +713,17 @@ private final class LinuxWindow: NSWindow {
 final class LinuxSurfaceView: NSView {
     weak var surface: LinuxSurface?
     weak var session: LinuxAppSession?
+    /// The window's own picture. Subsurfaces are its siblings, above or below.
+    let contentLayer = CALayer()
     private var tracking: NSTrackingArea?
-    private var heldModifiers: NSEvent.ModifierFlags = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.contentsGravity = .topLeft
         layer?.isOpaque = false
+        contentLayer.contentsGravity = .resize
+        contentLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        layer?.addSublayer(contentLayer)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -527,6 +734,28 @@ final class LinuxSurfaceView: NSView {
     /// The program moves its window by its own title bar (it asks with a message).
     override var mouseDownCanMoveWindow: Bool { false }
 
+    /// Puts every layer where its surface is, at the size the program drew it. During a
+    /// resize the picture keeps its size and its top-left corner until the program redraws.
+    func arrange() {
+        guard let surface, let layer else { return }
+        // A frame given with y downward, in whichever direction this layer counts.
+        func place(_ sublayer: CALayer, _ frame: NSRect, z: Int) {
+            let y = layer.contentsAreFlipped() ? frame.minY : bounds.height - frame.maxY
+            sublayer.frame = CGRect(x: frame.minX, y: y, width: frame.width, height: frame.height)
+            sublayer.zPosition = CGFloat(z)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        place(contentLayer, NSRect(origin: .zero, size: surface.picture.pointSize), z: 0)
+        for sub in surface.subsurfaces.values { place(sub.layer, sub.frame, z: sub.z) }
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        arrange()
+    }
+
     override func updateTrackingAreas() {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
@@ -536,9 +765,20 @@ final class LinuxSurfaceView: NSView {
         tracking = area
     }
 
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: session?.cursor ?? .arrow)
+    }
+
     private func pointer(_ event: NSEvent, kind: UInt8, arg: UInt32 = 0, value: Int32 = 0) {
         guard let surface, let session else { return }
         let point = convert(event.locationInWindow, from: nil)
+        // The surface under the pointer gets the event, in its own pixels.
+        if kind != 2, let sub = surface.subsurface(at: point) {
+            session.sendPointer(
+                sub.id, kind: kind, x: Int(point.x - sub.origin.x) * sub.picture.scale,
+                y: Int(point.y - sub.origin.y) * sub.picture.scale, arg: arg, value: value)
+            return
+        }
         session.sendPointer(
             surface.id, kind: kind, x: Int(point.x) * surface.scale, y: Int(point.y) * surface.scale,
             arg: arg, value: value)
@@ -576,6 +816,18 @@ final class LinuxSurfaceView: NSView {
         session?.sendKey(surface.id, evdev: code, pressed: pressed)
     }
 
+    /// Command with a key belongs to the Linux program (as Ctrl, see the table), not to this
+    /// app's menu: Command-Q must close a document there, not shut the virtual machine down.
+    /// The Mac does not report the release of a key while Command is held, so both are sent.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.modifierFlags.contains(.command),
+            window?.isKeyWindow == true, let surface, let code = Self.evdev[event.keyCode]
+        else { return super.performKeyEquivalent(with: event) }
+        session?.sendKey(surface.id, evdev: code, pressed: true)
+        session?.sendKey(surface.id, evdev: code, pressed: false)
+        return true
+    }
+
     /// Modifier keys arrive as changes of the flags, not as key events.
     override func flagsChanged(with event: NSEvent) {
         guard let surface, let code = Self.evdev[event.keyCode] else { return }
@@ -591,7 +843,9 @@ final class LinuxSurfaceView: NSView {
         session?.sendKey(surface.id, evdev: code, pressed: event.modifierFlags.contains(flag))
     }
 
-    /// Mac virtual key codes to Linux evdev key codes, for an ANSI keyboard.
+    /// Mac virtual key codes to Linux evdev key codes, for an ANSI keyboard. Command is sent
+    /// as Ctrl, so the shortcuts a Mac user's hands know (copy, paste, save) do what they
+    /// expect in a Linux program.
     private static let evdev: [UInt16: UInt32] = [
         0: 30, 11: 48, 8: 46, 2: 32, 14: 18, 3: 33, 5: 34, 4: 35, 34: 23, 38: 36, 40: 37, 37: 38,
         46: 50, 45: 49, 31: 24, 35: 25, 12: 16, 15: 19, 1: 31, 17: 20, 32: 22, 9: 47, 13: 17,
@@ -602,7 +856,7 @@ final class LinuxSurfaceView: NSView {
         123: 105, 124: 106, 125: 108, 126: 103, 115: 102, 119: 107, 116: 104, 121: 109,
         122: 59, 120: 60, 99: 61, 118: 62, 96: 63, 97: 64, 98: 65, 100: 66, 101: 67, 109: 68,
         103: 87, 111: 88,
-        56: 42, 60: 54, 59: 29, 62: 97, 58: 56, 61: 100, 55: 125, 54: 126, 57: 58,
+        56: 42, 60: 54, 59: 29, 62: 97, 58: 56, 61: 100, 55: 29, 54: 97, 57: 58,
     ]
 }
 
@@ -657,6 +911,35 @@ final class LinuxApps {
         watcher = source
     }
 
+    static func listURL(_ instance: Instance) -> URL {
+        instance.directory.appendingPathComponent("apps-list")
+    }
+
+    /// Asks the guest which programs are installed and leaves the answer in a file.
+    private func listPrograms() {
+        let url = Self.listURL(instance)
+        guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else { return }
+        device.connect(toPort: LinuxAppSession.guestPort) { result in
+            guard case .success(let connection) = result else {
+                try? "".write(to: url, atomically: true, encoding: .utf8)
+                return
+            }
+            let descriptor = connection.fileDescriptor
+            Thread.detachNewThread {
+                _ = "list\n".withCString { write(descriptor, $0, 5) }
+                var answer = Data()
+                var buffer = [UInt8](repeating: 0, count: 65536)
+                while true {
+                    let got = read(descriptor, &buffer, buffer.count)
+                    if got <= 0 { break }
+                    answer.append(contentsOf: buffer[0..<got])
+                }
+                try? answer.write(to: url, options: .atomic)
+                DispatchQueue.main.async { connection.close() }
+            }
+        }
+    }
+
     private func takeRequest() {
         let url = Self.requestURL(instance)
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
@@ -674,6 +957,8 @@ final class LinuxApps {
                         self?.sessions.removeAll { $0 === session }
                     }
                 }
+            } else if words.first == "list" {
+                listPrograms()
             } else if words.first == "dump" {
                 sessions.forEach { $0.dumpWindows() }
             } else {

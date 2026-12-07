@@ -52,7 +52,7 @@ index 2157887..c89905d 100644
  
  /* node -> wdcomp */
 diff --git a/compositor/src/wdcomp.c b/compositor/src/wdcomp.c
-index 823aa18..089a1a0 100644
+index 823aa18..ca14b12 100644
 --- a/compositor/src/wdcomp.c
 +++ b/compositor/src/wdcomp.c
 @@ -44,11 +44,18 @@
@@ -92,7 +92,15 @@ index 823aa18..089a1a0 100644
  	struct wl_event_loop *loop;
  	struct wdc_seat seat;
  
-@@ -325,6 +343,15 @@ struct wdc_surface {
+@@ -210,6 +228,7 @@ struct wdc_server {
+ 	uint32_t serial;
+ 	uint32_t next_window_id;
+ 	struct wl_list windows; /* every xdg_surface, whatever its role */
++	struct wl_event_source *resize_timer;
+ 	struct wl_list popups;  /* most recent first, for grab lookup */
+ 	struct wl_list subsurfaces; /* every wl_subsurface, for lookup by id */
+ 
+@@ -325,6 +344,15 @@ struct wdc_surface {
  	unsigned char *canvas;
  	int32_t canvas_w, canvas_h;
  
@@ -108,7 +116,22 @@ index 823aa18..089a1a0 100644
  	struct wdc_xdg_surface *xdg;
  	struct wdc_subsurface *sub;
  
-@@ -566,6 +593,139 @@ static struct wdc_rect damage_bounds(struct wdc_surface *surface,
+@@ -365,6 +393,14 @@ struct wdc_xdg_surface {
+ 
+ 	/* The size this window is configured at. */
+ 	int32_t cfg_width, cfg_height;
++	/*
++	 * The shell is resizing it. GTK 4 takes a configured size as an upper
++	 * bound and keeps the size it remembers when that is smaller, so a
++	 * window could be made narrower and never larger; with the resizing
++	 * state it takes the size as given. The state is dropped again a
++	 * moment after the last size, as a compositor does when a drag ends.
++	 */
++	bool resizing;
+ 
+ 	/* set_window_geometry: the window without its shadow margins. */
+ 	bool has_geometry;
+@@ -566,6 +602,139 @@ static struct wdc_rect damage_bounds(struct wdc_surface *surface,
  static void emit_canvas_rect(struct wdc_surface *surface, struct wdc_rect d);
  static void surface_release_frames(struct wdc_surface *surface);
  
@@ -248,7 +271,7 @@ index 823aa18..089a1a0 100644
  /*
   * The rectangle `d` of a window `win_w` x `win_h`, whose pixels are `rgba`,
   * deflated and sent down the pipe. The one place a frame leaves from, so the
-@@ -741,7 +901,16 @@ static void emit_canvas_frame(struct wdc_surface *surface) {
+@@ -741,7 +910,16 @@ static void emit_canvas_frame(struct wdc_surface *surface) {
  /** The browser has the last frame: let the application draw, and send what it drew meanwhile. */
  static void surface_acknowledged(struct wdc_surface *surface) {
  	surface->frame_in_flight = false;
@@ -265,7 +288,7 @@ index 823aa18..089a1a0 100644
  	if (surface->pending_frame) emit_canvas_rect(surface, surface->pending);
  }
  
-@@ -798,20 +967,16 @@ static void render_commit(struct wdc_surface *surface,
+@@ -798,20 +976,16 @@ static void render_commit(struct wdc_surface *surface,
  	if (!server->running) return;
  
  	struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
@@ -292,7 +315,7 @@ index 823aa18..089a1a0 100644
  
  	/*
  	 * A viewport destination is the surface's logical size said outright,
-@@ -843,18 +1008,18 @@ static void render_commit(struct wdc_surface *surface,
+@@ -843,18 +1017,18 @@ static void render_commit(struct wdc_surface *surface,
  	}
  
  	if (server->ipc) {
@@ -317,7 +340,7 @@ index 823aa18..089a1a0 100644
  
  	if (server->max_frames > 0 && server->frames_written >= server->max_frames) {
  		logmsg("wrote %d frames, stopping", server->frames_written);
-@@ -1035,9 +1200,11 @@ static void surface_apply(struct wdc_surface *surface) {
+@@ -1035,9 +1209,11 @@ static void surface_apply(struct wdc_surface *surface) {
  	if (surface->pending_buffer_set) {
  		struct wl_resource *buffer = surface->pending_buffer;
  		if (buffer) {
@@ -331,7 +354,7 @@ index 823aa18..089a1a0 100644
  		} else if (surface->xdg) {
  			window_hide(surface->xdg);
  		}
-@@ -1128,6 +1295,8 @@ static void surface_resource_destroy(struct wl_resource *resource) {
+@@ -1128,6 +1304,8 @@ static void surface_resource_destroy(struct wl_resource *resource) {
  		wl_resource_destroy(cb);
  	}
  	free(surface->canvas);
@@ -340,7 +363,18 @@ index 823aa18..089a1a0 100644
  	if (surface->xdg) surface->xdg->surface = NULL;
  	/* The viewport may outlive the surface; it must not point here. */
  	if (surface->viewport) wl_resource_set_user_data(surface->viewport, NULL);
-@@ -2821,6 +2990,268 @@ static void viewporter_bind(struct wl_client *client, void *data,
+@@ -1332,6 +1510,10 @@ static void toplevel_send_configure(struct wdc_toplevel *toplevel) {
+ 	wl_array_init(&states);
+ 	uint32_t *s = wl_array_add(&states, sizeof *s);
+ 	if (s) *s = XDG_TOPLEVEL_STATE_ACTIVATED;
++	if (xdg->resizing) {
++		s = wl_array_add(&states, sizeof *s);
++		if (s) *s = XDG_TOPLEVEL_STATE_RESIZING;
++	}
+ 
+ 	xdg_toplevel_send_configure(toplevel->resource, xdg->cfg_width,
+ 		xdg->cfg_height, &states);
+@@ -2821,6 +3003,268 @@ static void viewporter_bind(struct wl_client *client, void *data,
  	wl_resource_set_implementation(resource, &viewporter_impl, data, NULL);
  }
  
@@ -609,7 +643,44 @@ index 823aa18..089a1a0 100644
  /* ------------------------------------------------------------------ */
  /* Clipboard                                                           */
  /*                                                                     */
-@@ -4654,6 +5085,8 @@ static void usage(FILE *out) {
+@@ -3516,6 +3960,20 @@ static struct wdc_popup *grabbing_popup(struct wdc_server *server) {
+ 	return NULL;
+ }
+ 
++/* The resize is over: the same size once more, without the resizing state. */
++static int handle_resize_done(void *data) {
++	struct wdc_server *server = data;
++	struct wdc_xdg_surface *xdg;
++	wl_list_for_each(xdg, &server->windows, link) {
++		if (!xdg->resizing || !xdg->toplevel) continue;
++		xdg->resizing = false;
++		toplevel_send_configure(xdg->toplevel);
++		if (xdg->resource)
++			xdg_surface_send_configure(xdg->resource, next_serial(server));
++	}
++	return 0;
++}
++
+ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+ 		void *user) {
+ 	struct wdc_server *server = user;
+@@ -3574,6 +4032,15 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+ 		xdg->cfg_width = w;
+ 		xdg->cfg_height = h;
+ 		logdbg("w%u configure %dx%d", xdg->id, w, h);
++		if (!xdg->xwin) {
++			xdg->resizing = true;
++			if (!server->resize_timer) {
++				server->resize_timer = wl_event_loop_add_timer(server->loop,
++					handle_resize_done, server);
++			}
++			if (server->resize_timer)
++				wl_event_source_timer_update(server->resize_timer, 300);
++		}
+ 		toplevel_send_configure(toplevel);
+ 		/* A toplevel configure is only complete with its xdg_surface half. */
+ 		if (xdg->resource)
+@@ -4654,6 +5121,8 @@ static void usage(FILE *out) {
  		"  -l, --layout NAME   xkb keyboard layout (default us)\n"
  		"      --variant NAME  xkb layout variant\n"
  		"      --no-force-shm  do not push the client's toolkit off the GPU\n"
@@ -618,7 +689,7 @@ index 823aa18..089a1a0 100644
  		"  -v, --verbose       log damage rectangles and protocol detail\n"
  		"  -h, --help          this\n"
  		"\n"
-@@ -4691,11 +5124,13 @@ int main(int argc, char **argv) {
+@@ -4691,11 +5160,13 @@ int main(int argc, char **argv) {
  		.max_frames = 0,
  		.running = true,
  		.x_display = -1,
@@ -632,7 +703,7 @@ index 823aa18..089a1a0 100644
  	bool ipc_mode = false;
  	const char *layout = "us";
  	const char *variant = NULL;
-@@ -4709,6 +5144,7 @@ int main(int argc, char **argv) {
+@@ -4709,6 +5180,7 @@ int main(int argc, char **argv) {
  		{"layout", required_argument, NULL, 'l'},
  		{"variant", required_argument, NULL, 'V'},
  		{"no-force-shm", no_argument, NULL, 'S'},
@@ -640,7 +711,7 @@ index 823aa18..089a1a0 100644
  		/* Long-only: -S is taken, and this is not a thing anyone types twice. */
  		{"scale", required_argument, NULL, 'C'},
  		{"output", required_argument, NULL, 'O'},
-@@ -4782,6 +5218,9 @@ int main(int argc, char **argv) {
+@@ -4782,6 +5254,9 @@ int main(int argc, char **argv) {
  		case 'S':
  			force_shm = false;
  			break;
@@ -650,7 +721,7 @@ index 823aa18..089a1a0 100644
  		case 'X':
  			server.xwayland = true;
  			break;
-@@ -4864,6 +5303,8 @@ int main(int argc, char **argv) {
+@@ -4864,6 +5339,8 @@ int main(int argc, char **argv) {
  		&server, cursor_manager_bind);
  	wl_global_create(server.display, &wp_viewporter_interface, 1, &server,
  		viewporter_bind);

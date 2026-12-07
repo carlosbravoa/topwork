@@ -408,8 +408,23 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     do {
         let instance = try Instance.load(name: CommandLine.arguments[2])
+        let list = LinuxApps.listURL(instance)
+        try? FileManager.default.removeItem(at: list)
         try CommandLine.arguments.dropFirst(3).joined(separator: " ").write(
             to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
+        if CommandLine.arguments[3] == "list" {
+            // The answer comes back through a file, written by the VM's process.
+            for _ in 0..<50 {
+                if let text = try? String(contentsOf: list, encoding: .utf8) {
+                    print(text, terminator: "")
+                    try? FileManager.default.removeItem(at: list)
+                    exit(0)
+                }
+                usleep(100_000)
+            }
+            log("No answer. Is the virtual machine running, with wdrun.py started in it?")
+            exit(1)
+        }
         exit(0)
     } catch {
         log("Error: \(error.localizedDescription)")

@@ -40,7 +40,7 @@ if ! id -nG | tr ' ' '\n' | grep -qx render; then
     sudo usermod -aG render "$USER"
 fi
 
-cp "$here/wdrun.py" "$home/wdrun.py"
+cp "$here/wdrun.py" "$here/wdnotify.py" "$home/"
 for pid in $(pgrep -u "$USER" -f 'wdrun[.]py' || true); do kill "$pid" 2>/dev/null || true; done
 pkill -u "$USER" -x wdcomp 2>/dev/null || true
 

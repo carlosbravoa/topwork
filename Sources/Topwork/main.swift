@@ -140,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     apps.watchRequests()
                     // Keeps the manager's list of this machine's programs current.
                     apps.refreshPrograms(patience: 180)
+                    apps.showsNotifications = { [weak self] in self?.vmWindow.isOnScreen != true }
+                    apps.listenForEvents()
                     self.linuxApps = apps
                     let sender = FileSender(instance: instance, vm: vm)
                     sender.watchRequests()
@@ -447,9 +449,11 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
         }
         let list = LinuxApps.listURL(instance)
         try? FileManager.default.removeItem(at: list)
-        try CommandLine.arguments.dropFirst(3).joined(separator: " ").write(
+        // `openfiles <command> <file>…` keeps its words apart with tabs: paths have spaces.
+        let opensFiles = CommandLine.arguments[3] == "openfiles"
+        try CommandLine.arguments.dropFirst(3).joined(separator: opensFiles ? "\t" : " ").write(
             to: LinuxApps.requestURL(instance), atomically: true, encoding: .utf8)
-        if CommandLine.arguments[3] == "open", InstanceStore.runningPID(instance.name) == nil {
+        if opensFiles || CommandLine.arguments[3] == "open", InstanceStore.runningPID(instance.name) == nil {
             // The machine is stopped: start it for its programs. It takes the request when it is up.
             try InstanceStore.growDiskIfNeeded(instance)
             try VMLauncher.start(instance.name, programsOnly: true)

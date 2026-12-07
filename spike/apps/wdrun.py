@@ -3,10 +3,13 @@
 
 Runs as the logged-in user. The host connects over virtio-vsock (port 5003) and sends
 one line, `run <scale> <command>` or `rungpu <scale> <command>`. `list` answers with the
-installed programs, one `name<TAB>command` per line. This starts Finestra's compositor, wdcomp, with that
+installed programs (name, command, icon, MIME types, tab-separated), `icon <name>` with a
+PNG, `put <size> <name>` takes a file into ~/Topwork, and `events` stays open for
+notifications (see wdnotify.py). This starts Finestra's compositor, wdcomp, with that
 connection as its frame channel (fd 3) and the command as its client. From then on the
 host and wdcomp talk directly: frames one way, input the other.
 """
+import json
 import os
 import shlex
 import shutil
@@ -16,6 +19,15 @@ import sys
 import threading
 
 PORT = 5003
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+EVENTS = os.path.join(RUNTIME, "topwork-apps-events")
+# Files the Mac hands over that are not in a shared folder land here.
+FILES = os.path.expanduser("~/Topwork")
+
+# Connections of the host that asked for `events`: notifications go to all of them.
+listeners = []
+listeners_lock = threading.Lock()
 WDCOMP = os.environ.get("WDCOMP", os.path.expanduser("~/wd/compositor/build/wdcomp"))
 
 
@@ -66,7 +78,7 @@ def installed_programs():
                 continue
             # Field codes such as %U stand for files the menu would pass; none here.
             command = " ".join(word for word in entry["Exec"].split() if "%" not in word)
-            programs[entry["Name"]] = (command, entry.get("Icon", ""))
+            programs[entry["Name"]] = (command, entry.get("Icon", ""), entry.get("MimeType", ""))
     return programs
 
 
@@ -133,18 +145,93 @@ def runs_a_snap(command):
     return start.startswith(b"#!") and b"/snap/bin/" in start
 
 
+def take_file(connection, request):
+    """`put <size> <name>` and then the bytes: saved under ~/Topwork. Answers with the path."""
+    try:
+        _, size, name = request.split(" ", 2)
+        size = int(size)
+        name = os.path.basename(name.strip()) or "file"
+    except ValueError:
+        return ""
+    os.makedirs(FILES, exist_ok=True)
+    stem, extension = os.path.splitext(name)
+    path = os.path.join(FILES, name)
+    number = 1
+    while os.path.exists(path):
+        number += 1
+        path = os.path.join(FILES, f"{stem} ({number}){extension}")
+    left = size
+    with open(path, "wb") as file:
+        while left > 0:
+            data = connection.recv(min(left, 1 << 20))
+            if not data:
+                break
+            file.write(data)
+            left -= len(data)
+    if left:
+        os.unlink(path)
+        return ""
+    return path
+
+
+def pass_events():
+    """Takes lines from wdnotify.py and writes them to every host connection that listens."""
+    try:
+        os.unlink(EVENTS)
+    except OSError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(EVENTS)
+    os.chmod(EVENTS, 0o600)
+    server.listen(8)
+    while True:
+        client, _ = server.accept()
+        with client:
+            data = b""
+            while True:
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        for line in data.splitlines():
+            try:
+                json.loads(line)
+            except ValueError:
+                continue
+            with listeners_lock:
+                for listener in list(listeners):
+                    try:
+                        listener.sendall(line + b"\n")
+                    except OSError:
+                        pass
+
+
 def serve(connection, number):
     try:
         request = read_line(connection)
         if request == "list":
             lines = [
-                f"{name}\t{command}\t{icon}\n"
-                for name, (command, icon) in sorted(installed_programs().items())
+                f"{name}\t{command}\t{icon}\t{types}\n"
+                for name, (command, icon, types) in sorted(installed_programs().items())
             ]
             connection.sendall("".join(lines).encode())
             return
         if request.startswith("icon "):
             connection.sendall(icon_png(request[5:].strip()))
+            return
+        if request.startswith("put "):
+            connection.sendall(take_file(connection, request).encode())
+            return
+        if request == "events":
+            # Kept open: notifications are written to it until the host goes away.
+            with listeners_lock:
+                listeners.append(connection)
+            try:
+                while connection.recv(64):
+                    pass
+            finally:
+                with listeners_lock:
+                    listeners.remove(connection)
             return
         words = request.split(" ", 2)
         if len(words) != 3 or words[0] not in ("run", "rungpu") or words[1] not in ("1", "2", "3"):
@@ -168,11 +255,15 @@ def serve(connection, number):
             environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
             environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
             wrapper = []
+            program = words[2]
         else:
             wrapper = ["dbus-run-session", "--"]
+            # The private bus has no notification service; this one passes them to the Mac.
+            # It ends with the bus.
+            program = f"python3 {shlex.quote(os.path.join(HERE, 'wdnotify.py'))} & {words[2]}"
         command = [
             *wrapper, WDCOMP, "--ipc", *gpu, "--scale", words[1],
-            "--socket", f"wayland-{100 + number}", "--", "sh", "-c", words[2],
+            "--socket", f"wayland-{100 + number}", "--", "sh", "-c", program,
         ]
         print(f"starting: {words[2]}", flush=True)
         # fd 3 survives the exec because dup2 clears close-on-exec on the copy.
@@ -189,6 +280,11 @@ def main():
     listener.bind((socket.VMADDR_CID_ANY, PORT))
     listener.listen(8)
     print(f"listening on vsock port {PORT}", flush=True)
+    threading.Thread(target=pass_events, daemon=True).start()
+    # Notifications on the user's own bus (snaps use it, and a desktop session if there is one).
+    if os.path.exists(os.path.join(RUNTIME, "bus")):
+        environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUNTIME}/bus")
+        subprocess.Popen([sys.executable, os.path.join(HERE, "wdnotify.py")], env=environment)
     number = 0
     while True:
         connection, peer = listener.accept()

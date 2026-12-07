@@ -1057,8 +1057,43 @@ machine, the desktop in a window or its programs in Mac windows.
   window server listed windows at 0.9 of their size and kept a closed one listed, which
   looks like its open and close animations standing still; worth one look that a closed
   window really goes away.
-- Not done yet from the same roadmap item: opening a file from the Finder with a Linux
-  program, notifications, and sound from programs without a desktop session.
+
+### Files, notifications and sound for the programs
+
+- **Launchers hold a program, not a script.** Files opened with an app arrive as an event
+  that a shell script cannot take. `Sources/TopworkLauncher` is a small AppKit program
+  (second target in `Package.swift`, signed in `Contents/Helpers/TopworkLauncher`); a copy
+  of it is each launcher's executable. Its `Info.plist` names the machine and the command
+  (`TopworkVM`, `TopworkCommand`, `TopworkApp`). It calls `Topwork --apps <vm> open …` or
+  `openfiles <command> <file>…` and ends.
+- **Open With.** The runner's `list` has a fourth column, the desktop entry's `MimeType`.
+  The launcher's `CFBundleDocumentTypes` lists the Mac types for them
+  (`UTType(mimeType:)`), rank `Alternate`, so the Finder offers "Text Editor (check2604)"
+  under Open With and never makes it the default by itself. Launchers are registered with
+  `LSRegisterURL`.
+- **Where the file is opened.** A file inside a shared folder is opened in place
+  (`VMConfig.guestPath`: `/mnt/host/…`), so saving writes to the Mac. Any other file is
+  copied to `~/Topwork` in the guest (`put <size> <name>` to the runner; a taken name gets
+  a number) and the copy is opened; what is saved there stays in the guest. Folders
+  outside shared folders are not copied.
+- **Notifications.** `wdnotify.py` runs on each session bus the programs use. Where nobody
+  answers to `org.freedesktop.Notifications` (the private bus of a program) it is the
+  service; where a desktop does (the user's bus with GNOME logged in, used by snaps) it
+  listens with `busctl monitor` to `Notify` and to GTK's `AddNotification`. Each goes as a
+  JSON line through a socket in the runtime directory to the runner, and on a kept
+  connection (`events`) to the VM's process, which posts a Mac notification
+  (`UNUserNotificationCenter`). While the desktop's window is on screen they are left to
+  the desktop. No actions, no icons, no closing from the other side.
+- **Sound.** Nothing had to change: with lingering, the user's PipeWire runs without a
+  login and owns the virtio sound card; programs started by the runner find it through
+  the runtime directory.
+- **Checked** on check2604, screen locked: `open -a "Text Editor (check2604)"` with one
+  file outside and one inside the shared folder, the machine stopped: window with both
+  after 8 s. Notifications from all three forms arrive in the VM's process; the Mac
+  refused to show them ("not allowed for this application") because nobody has answered
+  the permission question for Topwork yet. `pw-play` started by the runner: stream on the
+  virtio sink, card running. **Not checked:** hearing it, Open With in the Finder itself,
+  a notification on screen, Firefox's notifications and sound.
 
 ## Frames stay on the GPU
 

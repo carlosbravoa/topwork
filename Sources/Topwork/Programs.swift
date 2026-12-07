@@ -1,11 +1,14 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A Linux program of a virtual machine, as the guest's menu lists it.
 struct LinuxProgram: Identifiable, Equatable {
     let name: String
     let command: String
     let iconURL: URL?
+    /// The MIME types the program says it opens.
+    var types: [String] = []
     var id: String { name }
 }
 
@@ -22,7 +25,8 @@ enum ProgramStore {
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard fields.count >= 2 else { return nil }
             let icon = fields.count > 2 && !fields[2].isEmpty ? directory.appendingPathComponent(fields[2]) : nil
-            return LinuxProgram(name: fields[0], command: fields[1], iconURL: icon)
+            let types = fields.count > 3 ? fields[3].split(separator: ";").map(String.init) : []
+            return LinuxProgram(name: fields[0], command: fields[1], iconURL: icon, types: types)
         }
     }
 
@@ -42,6 +46,23 @@ enum ProgramStore {
         }
     }
 
+    private static func documentTypes(_ program: LinuxProgram) -> [[String: Any]] {
+        var identifiers: [String] = []
+        for type in program.types {
+            guard let found = UTType(mimeType: type), !found.isDynamic,
+                !identifiers.contains(found.identifier)
+            else { continue }
+            identifiers.append(found.identifier)
+        }
+        guard !identifiers.isEmpty else { return [] }
+        return [[
+            "CFBundleTypeName": "Files \(program.name) opens",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": identifiers,
+        ]]
+    }
+
     static var launcherDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Topwork", isDirectory: true)
     }
@@ -52,8 +73,8 @@ enum ProgramStore {
     }
 
     /// A small app in `~/Applications/Topwork` that opens the program: Spotlight, Launchpad
-    /// and the Dock find it there. It holds a shell script that calls Topwork and the
-    /// program's icon; it is not signed, which macOS accepts for an app made on this Mac.
+    /// and the Dock find it there. It holds a small program that passes the request (and
+    /// files opened with it) on to Topwork, and the program's icon.
     @discardableResult
     static func makeLauncher(_ program: LinuxProgram, _ instance: Instance) throws -> URL {
         let files = FileManager.default
@@ -62,21 +83,13 @@ enum ProgramStore {
         let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
         try files.createDirectory(at: macOS, withIntermediateDirectories: true)
 
-        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let script = """
-            #!/bin/sh
-            # Made by Topwork: opens “\(program.name)” of the virtual machine “\(instance.name)”.
-            for app in \(quoted(Bundle.main.bundlePath)) /Applications/Topwork.app "$HOME/Applications/Topwork.app"; do
-                if [ -x "$app/Contents/MacOS/Topwork" ]; then
-                    exec "$app/Contents/MacOS/Topwork" --apps \(quoted(instance.name)) open \(quoted(program.command))
-                fi
-            done
-            osascript -e 'display alert "Topwork was not found" message "This launcher needs the Topwork app."'
-
-            """
-        let executable = macOS.appendingPathComponent("launch")
-        try script.write(to: executable, atomically: true, encoding: .utf8)
-        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        // The launcher's program is a copy of the small one Topwork carries: it takes the
+        // files the Finder hands over, which a script cannot.
+        let stub = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TopworkLauncher")
+        guard files.fileExists(atPath: stub.path) else {
+            throw PoCError("This copy of Topwork has no launcher program (Contents/Helpers/TopworkLauncher).")
+        }
+        try files.copyItem(at: stub, to: macOS.appendingPathComponent("launch"))
 
         let identifier = "io.github.carlosbravoa.topwork.launcher."
             + "\(instance.name)-\(program.name)".unicodeScalars.map {
@@ -92,12 +105,19 @@ enum ProgramStore {
             "CFBundleInfoDictionaryVersion": "6.0",
             // The launcher only passes the request on; the windows belong to the machine's process.
             "LSUIElement": true,
+            "TopworkVM": instance.name,
+            "TopworkCommand": program.command,
+            "TopworkApp": Bundle.main.bundlePath,
+            // The kinds of file the Linux program says it opens, so the Finder offers it under
+            // Open With. "Alternate": it never takes a kind of file away from a Mac program.
+            "CFBundleDocumentTypes": documentTypes(program),
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: app.appendingPathComponent("Contents/Info.plist"))
         if let url = program.iconURL, let image = NSImage(contentsOf: url) {
             NSWorkspace.shared.setIcon(image, forFile: app.path)
         }
+        LSRegisterURL(app as CFURL, true)
         return app
     }
 }

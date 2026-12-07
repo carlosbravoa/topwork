@@ -200,6 +200,8 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         return vm.state != .stopped && vm.state != .error
     }
 
+    var isOnScreen: Bool { window.isVisible }
+
     func show() {
         window.makeKeyAndOrderFront(nil)
     }

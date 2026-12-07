@@ -144,6 +144,26 @@ enum VMConfig {
         return identifier
     }
 
+    /// Where a file of the Mac is in the guest, if it is inside one of the shared folders
+    /// (mounted at /mnt/host; with several folders, each under its name).
+    static func guestPath(for file: URL, instance: Instance) -> String? {
+        let path = file.resolvingSymlinksInPath().path
+        let folders = instance.sharedFolderURLs
+        var names: [String: VZSharedDirectory] = [:]
+        for folder in folders {
+            var mount = "/mnt/host"
+            if folders.count > 1 {
+                let name = uniqueName(folder.lastPathComponent, in: names)
+                names[name] = VZSharedDirectory(url: folder, readOnly: false)
+                mount += "/" + name
+            }
+            let root = folder.resolvingSymlinksInPath().path
+            if path == root { return mount }
+            if path.hasPrefix(root + "/") { return mount + String(path.dropFirst(root.count)) }
+        }
+        return nil
+    }
+
     private static func uniqueName(_ name: String, in used: [String: VZSharedDirectory]) -> String {
         var candidate = name
         var suffix = 2

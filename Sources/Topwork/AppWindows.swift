@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import UserNotifications
 import Compression
 import CoreVideo
 import IOSurface
@@ -1064,7 +1065,9 @@ final class LinuxApps {
 
     /// One request to the guest's runner and its whole answer. Tried again while the guest
     /// is still starting, for up to `patience` seconds.
-    private func ask(_ request: String, patience: TimeInterval = 0, completion: @escaping (Data?) -> Void) {
+    private func ask(
+        _ request: String, body: Data? = nil, patience: TimeInterval = 0, completion: @escaping (Data?) -> Void
+    ) {
         guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else { return completion(nil) }
         let deadline = Date().addingTimeInterval(patience)
         func attempt() {
@@ -1079,8 +1082,16 @@ final class LinuxApps {
                 }
                 let descriptor = connection.fileDescriptor
                 Thread.detachNewThread {
-                    let line = Array("\(request)\n".utf8)
-                    _ = write(descriptor, line, line.count)
+                    var message = Data("\(request)\n".utf8)
+                    if let body { message.append(body) }
+                    var sent = 0
+                    while sent < message.count {
+                        let wrote = message.withUnsafeBytes {
+                            write(descriptor, $0.baseAddress! + sent, message.count - sent)
+                        }
+                        if wrote <= 0 { break }
+                        sent += wrote
+                    }
                     var answer = Data()
                     var buffer = [UInt8](repeating: 0, count: 65536)
                     while true {
@@ -1116,7 +1127,8 @@ final class LinuxApps {
                 let file = fields[0].unicodeScalars.map {
                     CharacterSet.alphanumerics.contains($0) ? String($0) : "-"
                 }.joined() + ".png"
-                lines.append("\(fields[0])\t\(fields[1])\t\(icon.isEmpty ? "" : file)")
+                let types = fields.count > 3 ? fields[3] : ""
+                lines.append("\(fields[0])\t\(fields[1])\t\(icon.isEmpty ? "" : file)\t\(types)")
                 if !icon.isEmpty { icons.append((icon, file)) }
             }
             // One icon at a time: the runner takes few connections at once.
@@ -1140,6 +1152,110 @@ final class LinuxApps {
 
     /// Opens a program the way the manager and the launchers ask for it: on the GPU, at the
     /// screen's scale, waiting for a guest that is still starting.
+    /// Opens files of the Mac with a program. A file in a shared folder is opened where it
+    /// is, so what the program saves is saved on the Mac. Any other file is copied to
+    /// ~/Topwork in the guest and the copy is opened.
+    private func openProgram(_ command: String, files: [String]) {
+        var paths: [String] = []
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        func next(_ index: Int) {
+            guard index < files.count else {
+                openProgram(([command] + paths.map(quoted)).joined(separator: " "))
+                return
+            }
+            let url = URL(fileURLWithPath: files[index])
+            if let path = VMConfig.guestPath(for: url, instance: instance) {
+                paths.append(path)
+                return next(index + 1)
+            }
+            var isFolder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder), !isFolder.boolValue,
+                let data = try? Data(contentsOf: url)
+            else {
+                log("Apps: “\(url.path)” is not in a shared folder and cannot be copied")
+                return next(index + 1)
+            }
+            ask("put \(data.count) \(url.lastPathComponent)", body: data, patience: 180) { answer in
+                if let answer, let path = String(data: answer, encoding: .utf8), !path.isEmpty {
+                    log("Apps: “\(url.lastPathComponent)” copied to \(path) in Ubuntu")
+                    paths.append(path)
+                } else {
+                    log("Apps: “\(url.lastPathComponent)” could not be copied to Ubuntu")
+                }
+                next(index + 1)
+            }
+        }
+        next(0)
+    }
+
+    /// Whether notifications of Linux programs go to the Mac. Not while the desktop's own
+    /// window shows them.
+    var showsNotifications: () -> Bool = { true }
+
+    /// Keeps a connection to the guest's runner on which it writes notifications, one JSON
+    /// line each, and shows them as Mac notifications.
+    func listenForEvents() {
+        guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else { return }
+        device.connect(toPort: LinuxAppSession.guestPort) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let connection) = result else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.listenForEvents() }
+                return
+            }
+            let descriptor = connection.fileDescriptor
+            Thread.detachNewThread { [weak self] in
+                _ = "events\n".withCString { write(descriptor, $0, 7) }
+                var pending = Data()
+                var buffer = [UInt8](repeating: 0, count: 65536)
+                while true {
+                    let got = read(descriptor, &buffer, buffer.count)
+                    if got <= 0 { break }
+                    pending.append(contentsOf: buffer[0..<got])
+                    while let end = pending.firstIndex(of: 10) {
+                        let line = pending[pending.startIndex..<end]
+                        pending = pending[(end + 1)...]
+                        if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                            DispatchQueue.main.async { self?.take(event: event) }
+                        }
+                    }
+                }
+                DispatchQueue.main.async {
+                    connection.close()
+                    // The runner was restarted, or the guest: try again.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.listenForEvents() }
+                }
+            }
+        }
+    }
+
+    private func take(event: [String: Any]) {
+        guard event["type"] as? String == "notification" else { return }
+        let app = event["app"] as? String ?? ""
+        let title = event["title"] as? String ?? ""
+        let body = event["body"] as? String ?? ""
+        guard showsNotifications() else {
+            log("Apps: notification from “\(app)” left to the desktop")
+            return
+        }
+        log("Apps: notification from “\(app)”: “\(title)”")
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+            guard granted else {
+                log("Apps: notification from “\(app)” not shown: notifications are not allowed for Topwork"
+                    + (error.map { " (\($0.localizedDescription))" } ?? ""))
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = title.isEmpty ? app : title
+            if !title.isEmpty, !app.isEmpty { content.subtitle = app }
+            // Bodies may carry simple markup (<b>, <a>); the Mac shows plain text.
+            content.body = body.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+                log("Apps: notification from “\(app)”: \(error?.localizedDescription ?? "shown")")
+            }
+        }
+    }
+
     private func openProgram(_ command: String, patience: TimeInterval = 180) {
         let scale = Int((NSScreen.main?.backingScaleFactor ?? 2).rounded())
         let deadline = Date().addingTimeInterval(patience)
@@ -1213,6 +1329,9 @@ final class LinuxApps {
                         self?.sessions.removeAll { $0 === session }
                     }
                 }
+            } else if line.hasPrefix("openfiles\t") {
+                let fields = line.split(separator: "\t").map(String.init)
+                if fields.count >= 2 { openProgram(fields[1], files: Array(fields.dropFirst(2))) }
             } else if words.count >= 2, words[0] == "open" {
                 openProgram(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
             } else if words.first == "desktop" {

@@ -259,8 +259,10 @@ use at 60 frames a second, and it also needs a look on a real screen.
 The manager lists a machine's programs with their icons, a click opens one (starting the machine without
 its desktop window if needed), and each can get a small launcher app in `~/Applications/Topwork`.
 
-**Next:** a person in front of the screen; files from the Finder opened with a Linux program; notifications
-and sound; a Dock icon per running program; drag and drop; a guest session without GNOME; then step 0.
+Files can be opened with a Linux program from the Finder (Open With, or dropped on a launcher), and the
+programs' notifications appear as Mac notifications.
+
+**Next:** a person in front of the screen; a Dock icon per running program; drag and drop; a guest session without GNOME; then step 0.
 
 **Questions the spike has to answer:**
 

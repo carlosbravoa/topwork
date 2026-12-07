@@ -36,5 +36,10 @@ let package = Package(
             dependencies: ["CVirgl"],
             path: "Sources/Topwork"
         ),
+        // The small program inside the launcher apps made for Linux programs.
+        .executableTarget(
+            name: "TopworkLauncher",
+            path: "Sources/TopworkLauncher"
+        ),
     ]
 )

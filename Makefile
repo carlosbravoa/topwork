@@ -62,12 +62,15 @@ build: $(VIRGL)
 	/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_ID)" $(HELPER)/Contents/Info.plist
 	mkdir -p $(HELPER)/Contents/Resources
 	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
+	# The program that goes into each launcher app made for a Linux program.
+	cp .build/$(CONFIG)/TopworkLauncher $(APP)/Contents/Helpers/TopworkLauncher
 	# Vulkan for the guest: virglrenderer loads MoltenVK by name from here.
 	cp $(MOLTENVK) $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	chmod u+w $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	install_name_tool -id @rpath/libMoltenVK.dylib $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	$(SIGN) $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	$(SIGN) $(APP)/Contents/Frameworks/libepoxy.0.dylib
+	$(SIGN) $(APP)/Contents/Helpers/TopworkLauncher
 	$(SIGN) --entitlements Resources/entitlements.plist $(HELPER)
 	$(SIGN) --entitlements Resources/entitlements.plist $(APP)
 

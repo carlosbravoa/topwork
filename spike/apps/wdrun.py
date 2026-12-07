@@ -31,6 +31,21 @@ listeners_lock = threading.Lock()
 WDCOMP = os.environ.get("WDCOMP", os.path.expanduser("~/wd/compositor/build/wdcomp"))
 
 
+# What Ubuntu's desktop session sets, so programs look and behave as they do there.
+# Ubuntu's own defaults (the Yaru theme, the Ubuntu font, the terminal's colours) are
+# settings that apply only when the desktop is named "ubuntu"; without it programs fall
+# back to plain GNOME's. Settings also refuses to start outside GNOME.
+DESKTOP_ENVIRONMENT = {
+    "XDG_CURRENT_DESKTOP": "ubuntu:GNOME",
+    "XDG_SESSION_DESKTOP": "ubuntu",
+    "DESKTOP_SESSION": "ubuntu",
+    "GNOME_SHELL_SESSION_MODE": "ubuntu",
+    "XDG_MENU_PREFIX": "gnome-",
+    "XDG_DATA_DIRS": "/usr/share/ubuntu:/usr/share/gnome:/usr/local/share/:/usr/share/:/var/lib/snapd/desktop",
+    "XDG_CONFIG_DIRS": "/etc/xdg/xdg-ubuntu:/etc/xdg",
+}
+
+
 def read_line(connection, limit=4096):
     line = b""
     while len(line) < limit:
@@ -250,8 +265,7 @@ def serve(connection, number):
         # start without it.
         bus = f"/run/user/{os.getuid()}/bus"
         environment = dict(os.environ)
-        # Some programs (Settings) only start when they believe they are in GNOME.
-        environment.setdefault("XDG_CURRENT_DESKTOP", "GNOME")
+        environment.update(DESKTOP_ENVIRONMENT)
         socket_name = f"wayland-{100 + number}"
         helpers = []
         if runs_a_snap(words[2]) and os.path.exists(bus):

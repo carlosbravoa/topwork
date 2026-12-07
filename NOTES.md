@@ -1113,8 +1113,14 @@ smoothly, Firefox too. What was wrong, and the cause of each:
   `WAYLAND_DISPLAY` and died with the messenger. The runner now starts `dbus-daemon`
   itself for each program, with the compositor's socket name in its environment, and
   stops it when the compositor ends.
-- **Settings did not open.** It refuses outside GNOME; the runner sets
-  `XDG_CURRENT_DESKTOP=GNOME`.
+- **Settings did not open.** It refuses outside GNOME; the runner names the desktop.
+- **Programs did not look like Ubuntu's** (seen in Terminal: Adwaita, not Yaru, other
+  font and colours). Ubuntu's defaults are settings overrides that apply only when
+  `XDG_CURRENT_DESKTOP` contains `ubuntu` (`gsettings get org.gnome.desktop.interface
+  gtk-theme` gives Yaru with it, Adwaita without). The runner now sets what Ubuntu's
+  session sets: `XDG_CURRENT_DESKTOP=ubuntu:GNOME`, `XDG_SESSION_DESKTOP`,
+  `DESKTOP_SESSION`, `GNOME_SHELL_SESSION_MODE`, `XDG_DATA_DIRS` (with
+  `/usr/share/ubuntu`), `XDG_CONFIG_DIRS`, `XDG_MENU_PREFIX`.
 - **A session that never ended.** With the bus change, helpers the bus starts (portals,
   accessibility) connect to the compositor and keep it alive after the program's last
   window closed. The Mac side now ends a session 10 s after its last window closed.

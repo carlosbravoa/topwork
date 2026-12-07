@@ -67,7 +67,24 @@ final class ManagerModel: ObservableObject {
     /// The Linux programs of each virtual machine, and a line of status under them.
     @Published var programs: [String: [LinuxProgram]] = [:]
     @Published var programsMessage: [String: String] = [:]
+    /// The machines whose program support is being set up right now.
+    @Published var programsSetup: Set<String> = []
     private var programsDate: [String: Date] = [:]
+
+    /// Installs the program support in a running machine, off the main thread.
+    func setUpPrograms(_ name: String) {
+        guard let item = items.first(where: { $0.id == name }), !programsSetup.contains(name) else { return }
+        programsSetup.insert(name)
+        programsMessage[name] = nil
+        let instance = item.instance
+        DispatchQueue.global().async {
+            let problem = ProgramSetup.run(instance)
+            DispatchQueue.main.async {
+                self.programsSetup.remove(name)
+                self.programsMessage[name] = problem.map { "Program support could not be set up. \($0)" }
+            }
+        }
+    }
     var lastOpened: (name: String, date: Date)?
 
     /// Reads a machine's list of programs again when its file has changed.

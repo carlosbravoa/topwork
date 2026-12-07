@@ -242,6 +242,56 @@ enum ProgramStore {
     }
 }
 
+/// Gives a running virtual machine its program support: the part in Ubuntu that starts
+/// programs for the Mac. It runs the app's own setup script, which reaches Ubuntu over SSH
+/// with the key the machine was created with, builds the compositor there and starts the
+/// service. A few minutes the first time; safe to run again.
+enum ProgramSetup {
+    static var script: URL? {
+        let url = Bundle.main.resourceURL?.appendingPathComponent("programs/scripts/apps-setup.sh")
+        return url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    /// Runs the setup and answers nil when the service is up, or what went wrong.
+    static func run(_ instance: Instance) -> String? {
+        var problem: String?
+        // A new virtual machine restarts once shortly after its first start, which cuts the
+        // connection; the setup picks up where it was when run again.
+        for attempt in 1...3 {
+            var lost = false
+            problem = runOnce(instance, connectionLost: &lost)
+            if problem == nil || !lost || attempt == 3 { break }
+            Thread.sleep(forTimeInterval: 20)
+        }
+        return problem
+    }
+
+    private static func runOnce(_ instance: Instance, connectionLost: inout Bool) -> String? {
+        guard let script else { return "This copy of Topwork does not carry the setup files." }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path, instance.name]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return error.localizedDescription }
+        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        process.waitUntilExit()
+        let lines = output.split(separator: "\n").map(String.init)
+        if process.terminationStatus == 0, lines.last == "active" {
+            try? LinuxApps.post("programs", to: instance)
+            return nil
+        }
+        connectionLost = process.terminationStatus == 255 && !output.contains("Permission denied")
+        if output.contains("Permission denied") {
+            return "Ubuntu did not accept the Mac's SSH key. The virtual machine was created without one in ~/.ssh."
+        }
+        return lines.suffix(3).joined(separator: " ").isEmpty
+            ? "The setup ended with status \(process.terminationStatus)." : lines.suffix(3).joined(separator: " ")
+    }
+}
+
 /// The manager's list of a virtual machine's Linux programs.
 struct ProgramsSection: View {
     @ObservedObject var model: ManagerModel
@@ -258,8 +308,17 @@ struct ProgramsSection: View {
                         ProgressView().controlSize(.small)
                         Text("Loading the list of programs…")
                     }
-                    Text("Ubuntu is asked for it when it has started. If nothing appears after a minute, the virtual machine has no program support yet (scripts/apps-setup.sh).")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if model.programsSetup.contains(item.id) {
+                        Text("Setting up program support in Ubuntu. The first time this takes a few minutes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text(message ?? "Ubuntu is asked for it when it has started. If nothing appears after a minute, the virtual machine has no program support yet.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Set Up Programs") { model.setUpPrograms(item.id) }
+                        }
+                    }
                 } else {
                     Text("Start the virtual machine once to list its programs.")
                         .font(.caption).foregroundStyle(.secondary)

@@ -1412,3 +1412,16 @@ The process is now activated only after the new window (or, for a Dock click, th
 program's own window) has been made key, and not at all for the notice, which is a
 floating panel. `NSRunningApplication.activate` without `ignoringOtherApps` is not an
 alternative: macOS refuses it when another app is active, and the window opens behind.
+
+### Program support from the app itself (0.4.0)
+
+Until now a machine got its program support from `scripts/apps-setup.sh` in a clone of
+the source. The app now carries that script, the two SSH helpers and `spike/apps/` in
+`Contents/Resources/programs`, laid out as in the source, and runs it for the manager's
+**Set Up Programs** button and for `Topwork --programs-setup <vm>`. Checked on a machine
+created for it (`reltest`, 26.04 from the base image): list of 22 programs, Text Editor
+opened. A new machine restarts once about 40 seconds after its first start; a setup cut
+by that is tried again (three times, 20 seconds apart), and picks up where it was.
+Still as before: it needs the Mac's SSH key in the guest, the Internet, and builds in
+the guest. The place for this is the base image, so that new machines have it from the
+start.

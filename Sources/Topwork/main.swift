@@ -561,6 +561,20 @@ if (4...5).contains(CommandLine.arguments.count), CommandLine.arguments[1] == "-
 
 // `--send <name> <file or folder>…` copies files of the Mac into the Downloads folder of a
 // running virtual machine, as dropping them on its window does.
+// --programs-setup <vm>: gives a running virtual machine its program support.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--programs-setup" {
+    guard let instance = try? Instance.load(name: CommandLine.arguments[2]) else {
+        FileHandle.standardError.write(Data("No virtual machine named \(CommandLine.arguments[2]).\n".utf8))
+        exit(1)
+    }
+    if let problem = ProgramSetup.run(instance) {
+        FileHandle.standardError.write(Data((problem + "\n").utf8))
+        exit(1)
+    }
+    print("Program support is set up in \(instance.name).")
+    exit(0)
+}
+
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
     do {
         let instance = try Instance.load(name: CommandLine.arguments[2])
@@ -699,7 +713,7 @@ application.run()
 final class AboutPanel: NSObject {
     static let shared = AboutPanel()
 
-    /// "0.3.0 (1a2b3c4)": the version, and the commit the app was built from.
+    /// "0.4.0 (1a2b3c4)": the version, and the commit the app was built from.
     static var version: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"

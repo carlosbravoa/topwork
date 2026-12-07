@@ -1447,7 +1447,7 @@ final class LinuxApps {
                         log("Apps: gave up on “\(command)”: the guest's runner did not answer")
                         self.opening -= 1
                         release()
-                        notice.fail("Ubuntu did not answer. The virtual machine may need Topwork's program support (scripts/apps-setup.sh).")
+                        notice.fail("Ubuntu did not answer. The virtual machine may need Topwork's program support (Set Up Programs in Topwork).")
                     }
                     return
                 }

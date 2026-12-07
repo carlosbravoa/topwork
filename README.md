@@ -12,6 +12,9 @@ by the app. fastfetch shows the virtual hardware the guest sees. The `glxinfo` l
 OpenGL rendered by the Mac's GPU through virgl, the `vulkaninfo` lines show Vulkan 1.4
 through Venus, and the cube on the left is `vkcube` drawing with it.*
 
+It can also show the Linux programs of a VM as Mac windows of their own, each with its
+icon in the Dock, without the desktop (new and early; see "Using the app").
+
 It has a manager window to create, configure, start and delete VMs, shares folders of the Mac
 with the guest, forwards ports of the guest to the Mac, and on macOS 27 gives the guest
 OpenGL 4.1 and OpenGL ES 3.0 on the Mac's GPU through its own virtio-gpu device, with Vulkan
@@ -34,6 +37,7 @@ Everything in this README was run on one machine only:
 | Guest (Vulkan option) | Ubuntu 26.04.1 with kernel 7.3.0-10-generic from `resolute-proposed`, Mesa 26.2.4: `vulkaninfo` and `vkcube` only |
 | OpenGL in the guest | 4.1 core and compatibility, ES 3.0. Run: glmark2, Firefox with WebGL 2, GTK 4 apps, SuperTuxKart (ES 3.0), Stellarium (4.1 core), and 9,196 piglit tests for OpenGL 3.0 to 4.1 (7,334 pass, 1,366 fail, none crashes the VM) |
 | By hand, 0.3.0 | On a new 26.04 VM made in the manager: a chosen password and login with it, files dropped on the window with the mouse and the notification in Ubuntu, the shared folder, closing the lid and opening it again, closing the window (clean shutdown), the About panel |
+| Programs as Mac windows, 0.4.0 | On the 26.04 VM only. By a person: Terminal, Text Editor, Firefox and others opened from the manager and the Dock, typing with a US layout, moving and resizing, Show and Hide Desktop, raising a program from its Dock icon. By script only: other keyboard layouts, opening files, notifications. Not tried: 24.04 |
 | Port forwarding | `curl` on the Mac to Python's `http.server` in 24.04 and 26.04 guests; the manager's buttons for it were not clicked by hand |
 | Build | Swift 6.4.2 from the Command Line Tools (no Xcode), Homebrew libepoxy 1.5.10, meson 1.12.1, ninja 1.13.2, pkgconf 3.0.11, virglrenderer main (commit 7b0f9d6), MoltenVK 1.4.2 |
 
@@ -95,6 +99,22 @@ Opening the app shows the list of virtual machines.
   back, the app asks again after 20 seconds in a way programs cannot refuse, and stops the
   VM by force only after 90 seconds. Logging out of the Mac waits for this. After a pause,
   and after the Mac wakes from sleep, the app sets Ubuntu's clock.
+- **Programs** (new in 0.4.0, early): the Linux programs of a virtual machine as Mac
+  windows, without the desktop. The manager lists them with their icons; a click opens one in
+  its own window, with its own icon in the Dock, marked with Topwork's penguin. If the
+  virtual machine is stopped it starts without its desktop window, and then keeps running so
+  that the next program opens at once ("Shut down when no program is open" changes that).
+  Show Desktop and Hide Desktop switch a running machine between the two. "Add to
+  Applications" makes a small launcher app in `~/Applications/Topwork`, which Spotlight and
+  Launchpad find and the Finder offers under Open With. Topwork's Dock menu lists the
+  programs too. Keys type what the Mac's keyboard layout types, and notifications of the
+  programs appear as Mac notifications once you allow them for Topwork.
+  A virtual machine needs its program support once: start it, wait until the manager says
+  the list is loading and press **Set Up Programs** (or `Topwork --programs-setup <vm>`).
+  That reaches Ubuntu over SSH with the Mac's key in `~/.ssh` that the machine was created
+  with, installs build tools there, builds a small Wayland compositor (Finestra's `wdcomp`
+  with Topwork's patch) and starts a service. It needs the Internet and takes a few minutes.
+  Needs GPU acceleration (macOS 27).
 - **Files from the Mac**: drop files or folders on a VM's window and they are copied to the
   Downloads folder in Ubuntu, which shows a notification. Someone has to be logged in to
   Ubuntu. From a terminal: `Topwork --send <vm> <file or folder>…`.

@@ -360,8 +360,13 @@ guest stopped but the app never noticed). A real logout of the Mac is not tested
 **Clock.** The guest clock stops while the VM is paused. On every resume, and when the
 agent connects, the app sends `time <seconds>` and the agent sets the clock if it is more
 than half a second off. Measured with `kill -TSTP`: 25.0 s and 12.0 s pauses corrected at
-the moment of resume. The sleep and wake notifications themselves have still not fired in
-a test.
+the moment of resume.
+
+**A real sleep, 2026-12-06.** Carlos closed the lid with a VM running and opened it again.
+The Mac's power log shows "Clamshell Sleep" at 19:43:27 and a full wake at 19:43:39. The
+VM's log: "Host is going to sleep: VM paused" at 19:43:22, "Host woke up: VM resumed" at
+19:43:39, then `time ok +16.899`: the guest clock was 16.9 s behind and was set right. A
+sleep of a night is still to be tried.
 
 ## Fresh-instance check
 

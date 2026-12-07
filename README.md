@@ -156,7 +156,8 @@ In this order. Each item ends with a test on `check2404` and `check2604`.
 1. **Sleep and wake, tested for real.** Done so far: the app sets the guest clock after
    every pause, shuts the guest down properly when it quits, and no longer blocks a logout
    or shutdown of the Mac. Still to do, and it needs someone at the Mac:
-   - Close the lid with a VM running, for a minute and for a night. Check the log lines
+   - A short lid close worked (VM paused, resumed, clock set right; see NOTES.md). Still
+     to do: a whole night. Check the log lines
      ("Host is going to sleep: VM paused", "Host woke up: VM resumed", "time ok"), the
      guest, sound, the network, shared folders and forwarded ports afterwards.
    - Log out of the Mac and shut it down with a VM running; the guest should stop cleanly.

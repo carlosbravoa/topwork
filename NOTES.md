@@ -1181,6 +1181,11 @@ How it works:
   PNG entries `ic08` and `ic09`), drawn at 82 % of its square so it sits beside Mac icons,
   and the launcher sets the same picture on itself when it runs.
 
+The launcher's icon carries a badge in the lower right corner: the penguin of Topwork's
+own icon on a disc in the icon's colours (`ProgramStore.drawBadge`, the same measures as
+`scripts/make-icon.swift`), so a program of a virtual machine is told apart from a Mac
+app in the Dock and the Finder. The manager's grid shows the icons without it.
+
 What this does not give, compared with a process per program: the menu bar says
 "Topwork VM" while a Linux window is in front; Mission Control and Command-` treat all
 Linux windows as one app's; a click on a Linux window does not move its launcher to the

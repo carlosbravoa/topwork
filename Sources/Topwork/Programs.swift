@@ -85,8 +85,59 @@ enum ProgramStore {
         image.draw(in: NSRect(
             x: (CGFloat(pixels) - drawn.width) / 2, y: (CGFloat(pixels) - drawn.height) / 2,
             width: drawn.width, height: drawn.height))
+        drawBadge(canvas: CGFloat(pixels))
         NSGraphicsContext.restoreGraphicsState()
         return bitmap.representation(using: .png, properties: [:])
+    }
+
+    /// The penguin of Topwork's own icon (scripts/make-icon.swift), on a disc in the icon's
+    /// colours, in the lower right corner: it marks a program that runs in a virtual machine.
+    private static func drawBadge(canvas: CGFloat) {
+        let diameter = canvas * 0.36
+        let disc = NSRect(x: canvas - diameter - canvas * 0.04, y: canvas * 0.04, width: diameter, height: diameter)
+        let outline = NSBezierPath(ovalIn: disc.insetBy(dx: -canvas * 0.012, dy: -canvas * 0.012))
+        NSColor.white.setFill()
+        outline.fill()
+        NSGradient(
+            starting: NSColor(calibratedRed: 0.93, green: 0.35, blue: 0.16, alpha: 1),
+            ending: NSColor(calibratedRed: 0.47, green: 0.13, blue: 0.33, alpha: 1))?
+            .draw(in: NSBezierPath(ovalIn: disc), angle: -70)
+
+        // The penguin's measures are those of the app icon, where it stands around
+        // (0.5, 0.549) on a canvas of 1 and is 0.21 high; here it fills 0.66 of the disc.
+        let scale = diameter * 0.66 / 0.21
+        var place = AffineTransform(translationByX: disc.midX, byY: disc.midY)
+        place.scale(scale)
+        place.translate(x: -0.5, y: -0.549)
+        func oval(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSBezierPath {
+            let path = NSBezierPath(ovalIn: NSRect(x: x, y: y, width: w, height: h))
+            path.transform(using: place)
+            return path
+        }
+        NSColor.white.setFill()
+        oval(0.468, 0.444, 0.030, 0.016).fill()  // feet
+        oval(0.502, 0.444, 0.030, 0.016).fill()
+        oval(0.440, 0.452, 0.120, 0.150).fill()  // body
+        oval(0.458, 0.570, 0.084, 0.084).fill()  // head
+        for side in [CGFloat(-1), 1] {  // flippers
+            let flipper = NSBezierPath(ovalIn: NSRect(x: -0.014, y: -0.045, width: 0.028, height: 0.090))
+            var turn = AffineTransform(translationByX: 0.5 + side * 0.062, byY: 0.530)
+            turn.rotate(byDegrees: side * 20)
+            flipper.transform(using: turn)
+            flipper.transform(using: place)
+            flipper.fill()
+        }
+        NSColor(calibratedRed: 0.36, green: 0.10, blue: 0.27, alpha: 1).setFill()
+        oval(0.464, 0.462, 0.072, 0.112).fill()  // belly
+        oval(0.478, 0.616, 0.013, 0.013).fill()  // eyes
+        oval(0.509, 0.616, 0.013, 0.013).fill()
+        let beak = NSBezierPath()
+        beak.move(to: NSPoint(x: 0.486, y: 0.604))
+        beak.line(to: NSPoint(x: 0.514, y: 0.604))
+        beak.line(to: NSPoint(x: 0.500, y: 0.584))
+        beak.close()
+        beak.transform(using: place)
+        beak.fill()
     }
 
     /// An icon file: a header and one entry per size, each a type, a length and a PNG.

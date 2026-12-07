@@ -1485,3 +1485,23 @@ programs, with no program open. Logged for the optimization pass; nothing was ch
 - When Firefox felt sluggish, earlier the same day: 66 MB free, 487 available, `kswapd`
   busy, with the desktop session, Ptyxis, Files, Text Editor, snapd installing and Firefox.
 - Not measured: the same with automatic login off (only the login screen).
+
+### SuperTuxKart: black ground in a race
+
+Reported by Carlos: glitches in SuperTuxKart once a race starts. Reproduced with
+`supertuxkart --no-start-screen --track=lighthouse --numkarts=4 --laps=1` as a program
+window: the ground near the kart and other large areas were black, and `vm.log` filled
+with `Offset out of bound: 0` from virglrenderer.
+
+The message is from `vrend_resource_copy_fallback`, the copy between two textures that
+reads the source back and uploads it, used when the host has no `glCopyImageSubData`
+(Apple's OpenGL 4.1 has none) and a blit will not do, as for compressed textures, which
+the game uses. Its bounds check, in virglrenderer since 2023, adds the box and all slices
+to the offset: `slice_offset + width * height + cube_slice * slice_size > total_size`.
+For a plain 2D texture `total_size` is one slice, so the check fails for every copy and
+the copy is dropped. Hosts with `glCopyImageSubData` never get here, which is why it
+went unnoticed. `patches/virglrenderer-0002-copy-fallback-bounds.patch` checks what the
+uploads really read: one slice per cube face or plain texture, `depth` slices for 3D and
+array textures. Worth sending upstream with the other changes.
+After the fix the same race draws lit ground and scenery, and the message no longer
+appears in `vm.log`. Carlos confirmed it on screen.

@@ -1,0 +1,27 @@
+--- a/src/vrend/vrend_renderer.c
++++ b/src/vrend/vrend_renderer.c
+@@ -10652,9 +10652,21 @@
+    slice_offset = src_box->z * slice_size;
+    cube_slice = (src_res->target == GL_TEXTURE_CUBE_MAP) ? src_box->z + src_box->depth : cube_slice;
+    i = (src_res->target == GL_TEXTURE_CUBE_MAP) ? src_box->z : 0;
+-   if (slice_offset + src_box->width * src_box->height + cube_slice * slice_size > total_size) {
+-      virgl_error("Offset out of bound: %d\n", src_box->z);
+-      goto cleanup;
++   /* What the uploads below read from the copy of the source: one slice for each
++    * cube face or for a plain texture, src_box->depth slices at once for a 3D or
++    * array texture. The check that was here added the box and all slices to the
++    * offset, which is more than a plain 2D texture ever holds, so every such copy
++    * was dropped. */
++   {
++      bool layered = dst_res->target == GL_TEXTURE_3D ||
++                     dst_res->target == GL_TEXTURE_2D_ARRAY ||
++                     dst_res->target == GL_TEXTURE_CUBE_MAP_ARRAY;
++      uint64_t slices = layered ? (uint64_t)src_box->depth : (uint64_t)(cube_slice - i);
++      if (src_box->z < 0 || src_box->depth < 0 || cube_slice < i ||
++          (uint64_t)slice_offset + slices * slice_size > total_size) {
++         virgl_error("Offset out of bound: %d\n", src_box->z);
++         goto cleanup;
++      }
+    }
+ 
+    for (; i < cube_slice; i++) {

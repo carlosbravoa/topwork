@@ -799,6 +799,30 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
+    /// Spike (`--apps`): the picture in a guest resource, for a Linux window shown outside the
+    /// desktop. The completion runs on the device queue.
+    func readResource(_ id: UInt32, alpha: Bool, completion: @escaping (CGImage?) -> Void) {
+        queue.async {
+            var image: CGImage?
+            if let size = self.sizes[id], size.width > 0, size.height > 0,
+                let pixels = malloc(size.width * size.height * 4)
+            {
+                var result: Int32 = -1
+                self.renderThread?.sync {
+                    result = vg_read_resource(id, UInt32(size.width), UInt32(size.height), pixels)
+                }
+                if result == 0 {
+                    let data = Data(
+                        bytesNoCopy: pixels, count: size.width * size.height * 4, deallocator: .free)
+                    image = Self.makeImage(data, width: size.width, height: size.height, alpha: alpha)
+                } else {
+                    free(pixels)
+                }
+            }
+            completion(image)
+        }
+    }
+
     // MARK: Presentation
 
     private func present() {

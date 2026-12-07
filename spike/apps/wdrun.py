@@ -2,7 +2,7 @@
 """Spike: starts Linux programs for the Mac, each under its own headless compositor.
 
 Runs as the logged-in user. The host connects over virtio-vsock (port 5003) and sends
-one line, `run <scale> <command>`. This starts Finestra's compositor, wdcomp, with that
+one line, `run <scale> <command>` or `rungpu <scale> <command>`. This starts Finestra's compositor, wdcomp, with that
 connection as its frame channel (fd 3) and the command as its client. From then on the
 host and wdcomp talk directly: frames one way, input the other.
 """
@@ -29,15 +29,17 @@ def read_line(connection, limit=4096):
 def serve(connection, number):
     try:
         words = read_line(connection).split(" ", 2)
-        if len(words) != 3 or words[0] != "run" or words[1] not in ("1", "2", "3"):
+        if len(words) != 3 or words[0] not in ("run", "rungpu") or words[1] not in ("1", "2", "3"):
             return
+        # rungpu: the program draws on the GPU and wdcomp passes its buffers on by number.
+        gpu = ["--gpu"] if words[0] == "rungpu" else []
         fd = connection.fileno()
 
         def channel_to_fd3():
             os.dup2(fd, 3)
 
         command = [
-            "dbus-run-session", "--", WDCOMP, "--ipc", "--scale", words[1],
+            "dbus-run-session", "--", WDCOMP, "--ipc", *gpu, "--scale", words[1],
             "--socket", f"wayland-topwork-{number}", "--", "sh", "-c", words[2],
         ]
         print(f"starting: {words[2]}", flush=True)

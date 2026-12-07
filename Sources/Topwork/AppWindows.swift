@@ -12,6 +12,7 @@ import Virtualization
 /// fixed binary fields.
 final class LinuxAppSession: NSObject {
     static let guestPort: UInt32 = 5003
+    typealias ResourceReader = (_ resource: UInt32, _ alpha: Bool, _ completion: @escaping (CGImage?) -> Void) -> Void
 
     private let instance: Instance
     private let connection: VZVirtioSocketConnection
@@ -19,12 +20,25 @@ final class LinuxAppSession: NSObject {
     private var surfaces: [UInt32: LinuxSurface] = [:]
     private let writeQueue = DispatchQueue(label: "topwork.apps.write")
     var onEnd: (() -> Void)?
+    /// Reads a virtio-gpu resource of the guest; set when the app's own GPU device is in use.
+    private let readResource: ResourceReader?
+    // Counters for the log line, touched on the main thread only.
+    private var frames = 0
+    private var frameBytes = 0
+    private var framePixels = 0
+    private var lastReport = Date()
+    private var lastAck: [UInt32: Date] = [:]
+    /// `TOPWORK_APPS_FPS=0` removes the limit, for measurements.
+    private static let frameInterval: TimeInterval = {
+        let fps = Double(ProcessInfo.processInfo.environment["TOPWORK_APPS_FPS"] ?? "") ?? 60
+        return fps > 0 ? 1 / fps : 0
+    }()
 
     /// Connects to the guest and starts `command` there. `scale` is how many pixels the
     /// program draws per point.
     static func start(
-        _ command: String, scale: Int, instance: Instance, vm: VZVirtualMachine,
-        completion: @escaping (LinuxAppSession?) -> Void
+        _ command: String, scale: Int, gpu: Bool = false, instance: Instance, vm: VZVirtualMachine,
+        readResource: ResourceReader?, completion: @escaping (LinuxAppSession?) -> Void
     ) {
         guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else {
             completion(nil)
@@ -36,17 +50,22 @@ final class LinuxAppSession: NSObject {
                 completion(nil)
                 return
             }
-            let session = LinuxAppSession(instance: instance, connection: connection)
-            session.writeRaw(Data("run \(scale) \(command)\n".utf8))
+            let session = LinuxAppSession(
+                instance: instance, connection: connection, readResource: readResource)
+            let verb = gpu && readResource != nil ? "rungpu" : "run"
+            session.writeRaw(Data("\(verb) \(scale) \(command)\n".utf8))
             Thread.detachNewThread { session.readLoop() }
             log("Apps: started “\(command)”")
             completion(session)
         }
     }
 
-    private init(instance: Instance, connection: VZVirtioSocketConnection) {
+    private init(
+        instance: Instance, connection: VZVirtioSocketConnection, readResource: ResourceReader?
+    ) {
         self.instance = instance
         self.connection = connection
+        self.readResource = readResource
         descriptor = connection.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         if flags >= 0, flags & O_NONBLOCK != 0 { _ = fcntl(descriptor, F_SETFL, flags & ~O_NONBLOCK) }
@@ -86,7 +105,11 @@ final class LinuxAppSession: NSObject {
                 }
             }
             let body = Data(payload)
-            DispatchQueue.main.async { self.handle(type, body) }
+            let wire = length
+            DispatchQueue.main.async {
+                if type == UInt8(ascii: "F") || type == UInt8(ascii: "M") { self.frameBytes += wire }
+                self.handle(type, body)
+            }
         }
         DispatchQueue.main.async { self.ended() }
     }
@@ -141,7 +164,31 @@ final class LinuxAppSession: NSObject {
                 x: Int(p.u32(4)), y: Int(p.u32(8)), width: Int(p.u32(12)), height: Int(p.u32(16)),
                 fullWidth: Int(p.u32(20)), fullHeight: Int(p.u32(24)), scale: Int(max(1, p[29])),
                 pixels: p.dropFirst(30))
-            send("A", u32: [surface.id])
+            acknowledge(surface.id)
+            counted(pixels: Int(p.u32(12)) * Int(p.u32(16)))
+        case "M":
+            // The window is in a GPU resource the host already has: read it there.
+            guard p.count >= 34, let surface = surfaces[p.u32(0)], let readResource else { return }
+            let id = surface.id
+            let crop = CGRect(
+                x: Int(p.u32(8)), y: Int(p.u32(12)), width: Int(p.u32(16)), height: Int(p.u32(20)))
+            let scale = Int(max(1, p[32]))
+            if ProcessInfo.processInfo.environment["TOPWORK_APPS_DEBUG"] != nil {
+                log("Apps: window \(id) is resource \(p.u32(4)), \(crop) of \(p.u32(24))x\(p.u32(28)), scale \(scale)")
+            }
+            readResource(p.u32(4), p[33] != 0) { [weak self] image in
+                let cropped = image?.cropping(to: crop)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if let cropped, let surface = self.surfaces[id] {
+                        surface.draw(image: cropped, scale: scale)
+                        self.counted(pixels: cropped.width * cropped.height)
+                    } else if cropped == nil {
+                        log("Apps: could not read the GPU resource of window \(id)")
+                    }
+                    self.acknowledge(id)
+                }
+            }
         case "V":
             guard p.count >= 4, let surface = surfaces[p.u32(0)], let event = NSApp.currentEvent
             else { return }
@@ -151,6 +198,40 @@ final class LinuxAppSession: NSObject {
         default:
             break
         }
+    }
+
+    /// Tells the compositor a frame was shown, which lets the program draw the next one.
+    /// Not sooner than a display frame after the last one: a program that draws as fast as
+    /// it is allowed would otherwise keep a processor busy with frames nobody sees.
+    private func acknowledge(_ id: UInt32) {
+        let now = Date()
+        let due = (lastAck[id] ?? .distantPast).addingTimeInterval(Self.frameInterval)
+        if due <= now {
+            lastAck[id] = now
+            send("A", u32: [id])
+        } else {
+            lastAck[id] = due
+            DispatchQueue.main.asyncAfter(deadline: .now() + due.timeIntervalSince(now)) { [weak self] in
+                self?.send("A", u32: [id])
+            }
+        }
+    }
+
+    /// One line every two seconds while the program draws.
+    private func counted(pixels: Int) {
+        frames += 1
+        framePixels += pixels
+        let elapsed = Date().timeIntervalSince(lastReport)
+        guard elapsed >= 2 else { return }
+        log(
+            String(
+                format: "Apps: %.1f frames/s, %.1f megapixels/s, %.2f MB/s from the guest",
+                Double(frames) / elapsed, Double(framePixels) / elapsed / 1e6,
+                Double(frameBytes) / elapsed / 1e6))
+        frames = 0
+        framePixels = 0
+        frameBytes = 0
+        lastReport = Date()
     }
 
     private func ended() {
@@ -228,7 +309,7 @@ final class LinuxAppSession: NSObject {
     }
 
     /// One scripted input line: `click <id> <x> <y>`, `key <id> <evdev code>`,
-    /// `resize <id> <width> <height>`, `close <id>`. Positions are in points.
+    /// `resize <id> <width> <height>`, `scroll <id> <x> <y> <pixels> <steps>`, `close <id>`. Positions are in points.
     func script(_ words: [String]) {
         let numbers = words.dropFirst().compactMap { Int($0) }
         guard let first = numbers.first, let surface = surfaces[UInt32(first)] else {
@@ -248,6 +329,16 @@ final class LinuxAppSession: NSObject {
             sendKey(surface.id, evdev: UInt32(numbers[1]), pressed: false)
         case ("resize", 3):
             surface.window.setContentSize(NSSize(width: numbers[1], height: numbers[2]))
+        case ("scroll", 5):
+            // scroll <id> <x> <y> <pixels per step> <steps>, one step per display frame.
+            let x = numbers[1] * surface.scale, y = numbers[2] * surface.scale
+            sendPointer(surface.id, kind: 1, x: x, y: y)
+            for step in 0..<numbers[4] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(step) / 60) { [weak self] in
+                    self?.sendPointer(
+                        surface.id, kind: 4, x: x, y: y, arg: 0, value: Int32(numbers[3] * surface.scale))
+                }
+            }
         case ("close", 1):
             send("K", u32: [surface.id])
         default:
@@ -267,6 +358,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     private var pixels = Data()
     private var pixelWidth = 0
     private var pixelHeight = 0
+    private var gpuImage: CGImage?
     /// The size the program last drew at, in points; a resize to it is not sent back.
     private var drawnSize = NSSize.zero
     private var shown = false
@@ -338,8 +430,24 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
                 }
             }
         }
-        view.layer?.contents = image()
+        gpuImage = nil
+        show(image(), width: fullWidth, height: fullHeight)
+    }
+
+    /// Shows a whole picture that came from the GPU.
+    func draw(image: CGImage, scale: Int) {
+        self.scale = scale
+        gpuImage = image
+        show(image, width: image.width, height: image.height)
+    }
+
+    private func show(_ picture: CGImage?, width fullWidth: Int, height fullHeight: Int) {
+        // Without this the layer fades from each frame to the next.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        view.layer?.contents = picture
         view.layer?.contentsScale = CGFloat(scale)
+        CATransaction.commit()
 
         let size = NSSize(width: fullWidth / scale, height: fullHeight / scale)
         if size != drawnSize {
@@ -358,6 +466,7 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     private func image() -> CGImage? {
+        if let gpuImage { return gpuImage }
         guard let provider = CGDataProvider(data: pixels as CFData) else { return nil }
         return CGImage(
             width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -523,12 +632,14 @@ extension Data {
 final class LinuxApps {
     private let instance: Instance
     private let vm: VZVirtualMachine
+    private let readResource: LinuxAppSession.ResourceReader?
     private var sessions: [LinuxAppSession] = []
     private var watcher: DispatchSourceFileSystemObject?
 
-    init(instance: Instance, vm: VZVirtualMachine) {
+    init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
         self.vm = vm
+        self.readResource = readResource
     }
 
     static func requestURL(_ instance: Instance) -> URL {
@@ -552,8 +663,11 @@ final class LinuxApps {
         try? FileManager.default.removeItem(at: url)
         for line in text.split(separator: "\n") {
             let words = line.split(separator: " ", maxSplits: 2).map(String.init)
-            if words.count == 3, words[0] == "run", let scale = Int(words[1]) {
-                LinuxAppSession.start(words[2], scale: scale, instance: instance, vm: vm) { [weak self] session in
+            if words.count == 3, words[0] == "run" || words[0] == "rungpu", let scale = Int(words[1]) {
+                LinuxAppSession.start(
+                    words[2], scale: scale, gpu: words[0] == "rungpu", instance: instance, vm: vm,
+                    readResource: readResource
+                ) { [weak self] session in
                     guard let self, let session else { return }
                     sessions.append(session)
                     session.onEnd = { [weak self, weak session] in

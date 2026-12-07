@@ -115,7 +115,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let forwarder = PortForwarder(instance: instance, vm: vm)
                     forwarder.start()
                     self.portForwarder = forwarder
-                    let apps = LinuxApps(instance: instance, vm: vm)
+                    var reader: LinuxAppSession.ResourceReader?
+                    if #available(macOS 27.0, *),
+                        let gpu = self.customGPUObjects.first as? CustomGPU, gpu.accelerated
+                    {
+                        reader = { gpu.readResource($0, alpha: $1, completion: $2) }
+                    }
+                    let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
                     apps.watchRequests()
                     self.linuxApps = apps
                     let sender = FileSender(instance: instance, vm: vm)
@@ -397,7 +403,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
     }
 }
 
-// Spike: `--apps <name> run <scale> <command>` shows a Linux program of a running virtual
+// Spike: `--apps <name> run|rungpu <scale> <command>` shows a Linux program of a running virtual
 // machine in Mac windows. `dump`, `click`, `key`, `resize` and `close` are for tests.
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     do {

@@ -1,0 +1,661 @@
+diff --git a/compositor/Makefile b/compositor/Makefile
+index 37edf3d..6f5e168 100644
+--- a/compositor/Makefile
++++ b/compositor/Makefile
+@@ -33,18 +33,21 @@ PROTOCOLS := \
+   $(PROTO_DIR)/cursor-shape-v1.xml \
+   $(PROTO_DIR)/tablet-v2.xml \
+   $(PROTO_DIR)/xdg-output-unstable-v1.xml \
+-  $(PROTO_DIR)/viewporter.xml
++  $(PROTO_DIR)/viewporter.xml \
++  $(PROTO_DIR)/linux-dmabuf-v1.xml
+ 
+ GEN_H := $(BUILD)/xdg-shell-server-protocol.h \
+          $(BUILD)/cursor-shape-v1-server-protocol.h \
+          $(BUILD)/tablet-v2-server-protocol.h \
+          $(BUILD)/xdg-output-unstable-v1-server-protocol.h \
+-         $(BUILD)/viewporter-server-protocol.h
++         $(BUILD)/viewporter-server-protocol.h \
++         $(BUILD)/linux-dmabuf-v1-server-protocol.h
+ GEN_C := $(BUILD)/xdg-shell-protocol.c \
+          $(BUILD)/cursor-shape-v1-protocol.c \
+          $(BUILD)/tablet-v2-protocol.c \
+          $(BUILD)/xdg-output-unstable-v1-protocol.c \
+-         $(BUILD)/viewporter-protocol.c
++         $(BUILD)/viewporter-protocol.c \
++         $(BUILD)/linux-dmabuf-v1-protocol.c
+ GEN_O := $(GEN_C:.c=.o)
+ OBJS  := $(BUILD)/wdcomp.o $(BUILD)/png.o $(BUILD)/ipc.o $(BUILD)/xwm.o $(GEN_O)
+ 
+@@ -54,6 +57,10 @@ all: $(BIN)
+ $(BUILD):
+ 	mkdir -p $(BUILD)
+ 
++# Spike: taken from the system (package wayland-protocols) rather than kept here.
++$(PROTO_DIR)/linux-dmabuf-v1.xml:
++	cp $(shell pkg-config --variable=pkgdatadir wayland-protocols)/stable/linux-dmabuf/linux-dmabuf-v1.xml $@
++
+ # One pair of rules for all three, now that the XML sits at a predictable path
+ # instead of under whichever of stable/, staging/ or unstable/ upstream happened
+ # to file each protocol in.
+diff --git a/compositor/src/ipc.h b/compositor/src/ipc.h
+index 2157887..c89905d 100644
+--- a/compositor/src/ipc.h
++++ b/compositor/src/ipc.h
+@@ -34,6 +34,8 @@
+ #define IPC_CLIENT  'E' /* count u32 — connected Wayland clients, on change */
+ #define IPC_SUBSURFACE 'S' /* id, parent u32, x i32, y i32, z i32, input u8 — a   */
+                         /* surface drawn inside another; z<0 is under it   */
++#define IPC_GPU_FRAME 'M' /* id, resource, x, y, w, h, buf_w, buf_h u32, scale u8, */
++                          /* alpha u8 — the window is in that virtio-gpu resource */
+ #define IPC_BUS     'B' /* utf-8 — the session bus address the app will use */
+ 
+ /* node -> wdcomp */
+diff --git a/compositor/src/wdcomp.c b/compositor/src/wdcomp.c
+index 823aa18..089a1a0 100644
+--- a/compositor/src/wdcomp.c
++++ b/compositor/src/wdcomp.c
+@@ -44,11 +44,18 @@
+ #include <zlib.h>
+ 
+ #include <linux/input-event-codes.h>
++#include <poll.h>
++#include <sys/ioctl.h>
++#include <sys/sysmacros.h>
++#include <drm/drm.h>
++#include <drm/drm_fourcc.h>
++#include <drm/virtgpu_drm.h>
+ 
+ #include <wayland-server-core.h>
+ #include <wayland-server-protocol.h>
+ 
+ #include "cursor-shape-v1-server-protocol.h"
++#include "linux-dmabuf-v1-server-protocol.h"
+ #include "viewporter-server-protocol.h"
+ #include "xdg-output-unstable-v1-server-protocol.h"
+ #include "xdg-shell-server-protocol.h"
+@@ -151,6 +158,17 @@ struct wdc_seat {
+ 
+ struct wdc_server {
+ 	struct wl_display *display;
++
++	/*
++	 * The GPU path (--gpu). The application draws on the virtio-gpu device
++	 * and hands us its buffers as dmabufs. We never look inside one: each is
++	 * a resource the host already holds, so what goes down the pipe is its
++	 * number. -1 when off.
++	 */
++	int drm_fd;
++	dev_t drm_dev;
++	int format_table_fd;
++	uint32_t format_table_size;
+ 	struct wl_event_loop *loop;
+ 	struct wdc_seat seat;
+ 
+@@ -325,6 +343,15 @@ struct wdc_surface {
+ 	unsigned char *canvas;
+ 	int32_t canvas_w, canvas_h;
+ 
++	/*
++	 * GPU buffers. `gpu_out` is the one the host was last told to read and
++	 * has not acknowledged; `gpu_next` the newest one committed meanwhile.
++	 * Both stay unreleased, so the application cannot draw over them.
++	 */
++	struct wdc_dmabuf *gpu_out, *gpu_next;
++	struct wdc_rect gpu_next_win;
++	bool commit_kept;
++
+ 	struct wdc_xdg_surface *xdg;
+ 	struct wdc_subsurface *sub;
+ 
+@@ -566,6 +593,139 @@ static struct wdc_rect damage_bounds(struct wdc_surface *surface,
+ static void emit_canvas_rect(struct wdc_surface *surface, struct wdc_rect d);
+ static void surface_release_frames(struct wdc_surface *surface);
+ 
++/* ------------------------------------------------------------------ */
++/* GPU buffers                                                         */
++/* ------------------------------------------------------------------ */
++
++/* A wl_buffer that is a dmabuf: one plane, on the virtio-gpu device. */
++struct wdc_dmabuf {
++	struct wl_resource *resource;
++	int fd;
++	int32_t width, height;
++	uint32_t format;
++	uint32_t res_handle; /* the host's number for it */
++	struct wdc_surface *holder; /* the surface keeping it unreleased */
++};
++
++static void dmabuf_buffer_destroy_req(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static const struct wl_buffer_interface dmabuf_buffer_impl = {
++	.destroy = dmabuf_buffer_destroy_req,
++};
++
++static struct wdc_dmabuf *dmabuf_from_resource(struct wl_resource *buffer) {
++	if (!wl_resource_instance_of(buffer, &wl_buffer_interface,
++			&dmabuf_buffer_impl)) {
++		return NULL;
++	}
++	return wl_resource_get_user_data(buffer);
++}
++
++static void dmabuf_buffer_resource_destroy(struct wl_resource *resource) {
++	struct wdc_dmabuf *buf = wl_resource_get_user_data(resource);
++	if (buf->holder) {
++		if (buf->holder->gpu_out == buf) buf->holder->gpu_out = NULL;
++		if (buf->holder->gpu_next == buf) buf->holder->gpu_next = NULL;
++	}
++	if (buf->fd >= 0) close(buf->fd);
++	free(buf);
++}
++
++/** The host's resource number for a dmabuf, or 0. */
++static uint32_t dmabuf_resource_handle(struct wdc_server *server, int fd) {
++	struct drm_prime_handle prime = {.fd = fd};
++	if (ioctl(server->drm_fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime) != 0) {
++		logmsg("could not import a GPU buffer: %s", strerror(errno));
++		return 0;
++	}
++	struct drm_virtgpu_resource_info info = {.bo_handle = prime.handle};
++	uint32_t res = 0;
++	if (ioctl(server->drm_fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info) == 0) {
++		res = info.res_handle;
++	} else {
++		logmsg("GPU buffer is not a virtio-gpu resource: %s", strerror(errno));
++	}
++	/*
++	 * The handle is closed again: the application's own reference keeps the
++	 * resource alive for as long as the wl_buffer exists, and a second
++	 * import of the same buffer would otherwise return this handle and the
++	 * close after it would take the first one's away.
++	 */
++	struct drm_gem_close gem = {.handle = prime.handle};
++	ioctl(server->drm_fd, DRM_IOCTL_GEM_CLOSE, &gem);
++	return res;
++}
++
++static void gpu_release(struct wdc_dmabuf *buf) {
++	if (!buf) return;
++	buf->holder = NULL;
++	wl_buffer_send_release(buf->resource);
++}
++
++/* The host is told which resource holds the window, and reads it there. */
++static void send_gpu_frame(struct wdc_surface *surface, struct wdc_dmabuf *buf,
++		struct wdc_rect win) {
++	struct wdc_server *server = surface->server;
++
++	/*
++	 * The application's drawing is a queue of commands the host may not have
++	 * run yet. The buffer's fence says when it has; a host that never
++	 * answers is not waited for.
++	 */
++	struct pollfd pfd = {.fd = buf->fd, .events = POLLIN};
++	poll(&pfd, 1, 100);
++
++	uint8_t head[34];
++	ipc_put_u32(head + 0, surface->id);
++	ipc_put_u32(head + 4, buf->res_handle);
++	ipc_put_u32(head + 8, (uint32_t)win.x);
++	ipc_put_u32(head + 12, (uint32_t)win.y);
++	ipc_put_u32(head + 16, (uint32_t)win.width);
++	ipc_put_u32(head + 20, (uint32_t)win.height);
++	ipc_put_u32(head + 24, (uint32_t)buf->width);
++	ipc_put_u32(head + 28, (uint32_t)buf->height);
++	head[32] = (uint8_t)(surface->scale > 0 ? surface->scale : 1);
++	head[33] = (buf->format == DRM_FORMAT_ARGB8888 ||
++		buf->format == DRM_FORMAT_ABGR8888) ? 1 : 0;
++	if (ipc_send(server->ipc, IPC_GPU_FRAME, head, sizeof head, NULL, 0) != 0) {
++		logmsg("the server closed the channel");
++		server->running = false;
++	}
++
++	surface->gpu_out = buf;
++	surface->sent_width = win.width;
++	surface->sent_height = win.height;
++	surface->awaiting_ack = true;
++	surface->frame_in_flight = true;
++	surface->frame_sent_ms = now_ms();
++	server->frames_written++;
++	logdbg("gpu frame w%u resource %u  %d,%d %dx%d of %dx%d", surface->id,
++		buf->res_handle, win.x, win.y, win.width, win.height, buf->width,
++		buf->height);
++}
++
++static void emit_frame_gpu(struct wdc_surface *surface, struct wdc_dmabuf *buf,
++		struct wdc_rect win) {
++	surface_announce(surface);
++	surface->commit_kept = true;
++	buf->holder = surface;
++	if (surface->frame_in_flight) {
++		/* Only the newest is worth showing; the one it replaces was never
++		 * sent, so it goes straight back. */
++		if (surface->gpu_next && surface->gpu_next != buf &&
++				surface->gpu_next != surface->gpu_out) {
++			gpu_release(surface->gpu_next);
++		}
++		surface->gpu_next = buf;
++		surface->gpu_next_win = win;
++		return;
++	}
++	send_gpu_frame(surface, buf, win);
++}
++
+ /*
+  * The rectangle `d` of a window `win_w` x `win_h`, whose pixels are `rgba`,
+  * deflated and sent down the pipe. The one place a frame leaves from, so the
+@@ -741,7 +901,16 @@ static void emit_canvas_frame(struct wdc_surface *surface) {
+ /** The browser has the last frame: let the application draw, and send what it drew meanwhile. */
+ static void surface_acknowledged(struct wdc_surface *surface) {
+ 	surface->frame_in_flight = false;
++	struct wdc_dmabuf *shown = surface->gpu_out;
++	surface->gpu_out = NULL;
++	if (shown && shown != surface->gpu_next) gpu_release(shown);
+ 	surface_release_frames(surface);
++	if (surface->gpu_next) {
++		struct wdc_dmabuf *next = surface->gpu_next;
++		surface->gpu_next = NULL;
++		send_gpu_frame(surface, next, surface->gpu_next_win);
++		return;
++	}
+ 	if (surface->pending_frame) emit_canvas_rect(surface, surface->pending);
+ }
+ 
+@@ -798,20 +967,16 @@ static void render_commit(struct wdc_surface *surface,
+ 	if (!server->running) return;
+ 
+ 	struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
+-	if (!shm) {
+-		/*
+-		 * Almost certainly linux-dmabuf: the client is rendering on the GPU,
+-		 * which needs an EGL import we do not do — see docs/wayland.md.
+-		 */
+-		logmsg("commit with a non-shm buffer (GPU?) — cannot read it."
+-			" Try --force-shm, or GSK_RENDERER=cairo / QT_QUICK_BACKEND=software");
++	struct wdc_dmabuf *gpu = shm ? NULL : dmabuf_from_resource(buffer);
++	if (!shm && !gpu) {
++		logmsg("commit with a buffer of a kind we do not know — cannot read it");
+ 		return;
+ 	}
+ 
+-	wl_shm_buffer_begin_access(shm);
++	if (shm) wl_shm_buffer_begin_access(shm);
+ 
+-	int32_t buf_w = wl_shm_buffer_get_width(shm);
+-	int32_t buf_h = wl_shm_buffer_get_height(shm);
++	int32_t buf_w = shm ? wl_shm_buffer_get_width(shm) : gpu->width;
++	int32_t buf_h = shm ? wl_shm_buffer_get_height(shm) : gpu->height;
+ 
+ 	/*
+ 	 * A viewport destination is the surface's logical size said outright,
+@@ -843,18 +1008,18 @@ static void render_commit(struct wdc_surface *surface,
+ 	}
+ 
+ 	if (server->ipc) {
+-		if (surface->xdg && (surface->xdg->toplevel || surface->xdg->popup)) {
+-			emit_frame_ipc(surface, shm, win);
+-		} else if (surface->sub && surface->sub->parent) {
+-			emit_frame_ipc(surface, shm, win);
++		if ((surface->xdg && (surface->xdg->toplevel || surface->xdg->popup)) ||
++				(surface->sub && surface->sub->parent)) {
++			if (gpu) emit_frame_gpu(surface, gpu, win);
++			else emit_frame_ipc(surface, shm, win);
+ 		} else {
+ 			logdbg("commit on a surface with no role — nowhere to show it");
+ 		}
+-	} else {
++	} else if (shm) {
+ 		emit_frame_png(surface, shm, win, buf_w, buf_h);
+ 	}
+ 
+-	wl_shm_buffer_end_access(shm);
++	if (shm) wl_shm_buffer_end_access(shm);
+ 
+ 	if (server->max_frames > 0 && server->frames_written >= server->max_frames) {
+ 		logmsg("wrote %d frames, stopping", server->frames_written);
+@@ -1035,9 +1200,11 @@ static void surface_apply(struct wdc_surface *surface) {
+ 	if (surface->pending_buffer_set) {
+ 		struct wl_resource *buffer = surface->pending_buffer;
+ 		if (buffer) {
++			surface->commit_kept = false;
+ 			render_commit(surface, buffer);
+-			/* We copied out of it synchronously, so it is free again. */
+-			wl_buffer_send_release(buffer);
++			/* We copied out of it synchronously, so it is free again — unless
++			 * it is a GPU buffer the host has still to read. */
++			if (!surface->commit_kept) wl_buffer_send_release(buffer);
+ 		} else if (surface->xdg) {
+ 			window_hide(surface->xdg);
+ 		}
+@@ -1128,6 +1295,8 @@ static void surface_resource_destroy(struct wl_resource *resource) {
+ 		wl_resource_destroy(cb);
+ 	}
+ 	free(surface->canvas);
++	if (surface->gpu_out) surface->gpu_out->holder = NULL;
++	if (surface->gpu_next) surface->gpu_next->holder = NULL;
+ 	if (surface->xdg) surface->xdg->surface = NULL;
+ 	/* The viewport may outlive the surface; it must not point here. */
+ 	if (surface->viewport) wl_resource_set_user_data(surface->viewport, NULL);
+@@ -2821,6 +2990,268 @@ static void viewporter_bind(struct wl_client *client, void *data,
+ 	wl_resource_set_implementation(resource, &viewporter_impl, data, NULL);
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* linux-dmabuf — the door GPU buffers come in by                      */
++/*                                                                     */
++/* Version 4, because Mesa finds its device through the feedback       */
++/* object and has nothing else to find it by here: there is no wl_drm. */
++/* ------------------------------------------------------------------ */
++
++static const struct { uint32_t format; uint64_t modifier; } DMABUF_FORMATS[] = {
++	{DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_INVALID},
++	{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID},
++	{DRM_FORMAT_ABGR8888, DRM_FORMAT_MOD_INVALID},
++	{DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_INVALID},
++	{DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR},
++	{DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR},
++	{DRM_FORMAT_ABGR8888, DRM_FORMAT_MOD_LINEAR},
++	{DRM_FORMAT_XBGR8888, DRM_FORMAT_MOD_LINEAR},
++};
++#define DMABUF_FORMAT_COUNT (sizeof DMABUF_FORMATS / sizeof DMABUF_FORMATS[0])
++
++struct wdc_dmabuf_params {
++	struct wdc_server *server;
++	int fd;
++	bool used;
++};
++
++static void params_destroy_req(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static void params_resource_destroy(struct wl_resource *resource) {
++	struct wdc_dmabuf_params *params = wl_resource_get_user_data(resource);
++	if (params->fd >= 0) close(params->fd);
++	free(params);
++}
++
++static void params_add(struct wl_client *client, struct wl_resource *resource,
++		int32_t fd, uint32_t plane, uint32_t offset, uint32_t stride,
++		uint32_t modifier_hi, uint32_t modifier_lo) {
++	struct wdc_dmabuf_params *params = wl_resource_get_user_data(resource);
++	if (plane != 0 || params->fd >= 0) {
++		close(fd);
++		wl_resource_post_error(resource,
++			ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX,
++			"only single-plane buffers are taken");
++		return;
++	}
++	params->fd = fd;
++}
++
++static struct wl_resource *params_make(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id, int32_t width,
++		int32_t height, uint32_t format) {
++	struct wdc_dmabuf_params *params = wl_resource_get_user_data(resource);
++	if (params->used || params->fd < 0 || width <= 0 || height <= 0) {
++		return NULL;
++	}
++	params->used = true;
++	uint32_t res = dmabuf_resource_handle(params->server, params->fd);
++	if (res == 0) return NULL;
++
++	struct wdc_dmabuf *buf = calloc(1, sizeof *buf);
++	struct wl_resource *buffer = buf ? wl_resource_create(client,
++		&wl_buffer_interface, 1, id) : NULL;
++	if (!buffer) {
++		free(buf);
++		return NULL;
++	}
++	buf->resource = buffer;
++	buf->fd = params->fd;
++	params->fd = -1;
++	buf->width = width;
++	buf->height = height;
++	buf->format = format;
++	buf->res_handle = res;
++	wl_resource_set_implementation(buffer, &dmabuf_buffer_impl, buf,
++		dmabuf_buffer_resource_destroy);
++	logdbg("GPU buffer %dx%d is host resource %u", width, height, res);
++	return buffer;
++}
++
++static void params_create(struct wl_client *client,
++		struct wl_resource *resource, int32_t width, int32_t height,
++		uint32_t format, uint32_t flags) {
++	struct wl_resource *buffer = params_make(client, resource, 0, width,
++		height, format);
++	if (buffer) zwp_linux_buffer_params_v1_send_created(resource, buffer);
++	else zwp_linux_buffer_params_v1_send_failed(resource);
++}
++
++static void params_create_immed(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id, int32_t width,
++		int32_t height, uint32_t format, uint32_t flags) {
++	if (!params_make(client, resource, id, width, height, format)) {
++		wl_resource_post_error(resource,
++			ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER,
++			"could not take that buffer");
++	}
++}
++
++static const struct zwp_linux_buffer_params_v1_interface params_impl = {
++	.destroy = params_destroy_req,
++	.add = params_add,
++	.create = params_create,
++	.create_immed = params_create_immed,
++};
++
++static void dmabuf_destroy_req(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static void dmabuf_create_params(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id) {
++	struct wdc_dmabuf_params *params = calloc(1, sizeof *params);
++	struct wl_resource *r = params ? wl_resource_create(client,
++		&zwp_linux_buffer_params_v1_interface,
++		wl_resource_get_version(resource), id) : NULL;
++	if (!r) {
++		free(params);
++		wl_client_post_no_memory(client);
++		return;
++	}
++	params->server = wl_resource_get_user_data(resource);
++	params->fd = -1;
++	wl_resource_set_implementation(r, &params_impl, params,
++		params_resource_destroy);
++}
++
++static void feedback_destroy_req(struct wl_client *client,
++		struct wl_resource *resource) {
++	wl_resource_destroy(resource);
++}
++
++static const struct zwp_linux_dmabuf_feedback_v1_interface feedback_impl = {
++	.destroy = feedback_destroy_req,
++};
++
++/* The whole of what we have to say: one device, one tranche, every format. */
++static void dmabuf_send_feedback(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id) {
++	struct wdc_server *server = wl_resource_get_user_data(resource);
++	struct wl_resource *fb = wl_resource_create(client,
++		&zwp_linux_dmabuf_feedback_v1_interface,
++		wl_resource_get_version(resource), id);
++	if (!fb) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(fb, &feedback_impl, NULL, NULL);
++
++	zwp_linux_dmabuf_feedback_v1_send_format_table(fb, server->format_table_fd,
++		server->format_table_size);
++	struct wl_array dev = {.size = sizeof server->drm_dev,
++		.alloc = sizeof server->drm_dev, .data = &server->drm_dev};
++	zwp_linux_dmabuf_feedback_v1_send_main_device(fb, &dev);
++	zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(fb, &dev);
++	uint16_t indices[DMABUF_FORMAT_COUNT];
++	for (size_t i = 0; i < DMABUF_FORMAT_COUNT; i++) indices[i] = (uint16_t)i;
++	struct wl_array formats = {.size = sizeof indices, .alloc = sizeof indices,
++		.data = indices};
++	zwp_linux_dmabuf_feedback_v1_send_tranche_formats(fb, &formats);
++	zwp_linux_dmabuf_feedback_v1_send_tranche_flags(fb, 0);
++	zwp_linux_dmabuf_feedback_v1_send_tranche_done(fb);
++	zwp_linux_dmabuf_feedback_v1_send_done(fb);
++}
++
++static void dmabuf_get_default_feedback(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id) {
++	dmabuf_send_feedback(client, resource, id);
++}
++
++static void dmabuf_get_surface_feedback(struct wl_client *client,
++		struct wl_resource *resource, uint32_t id,
++		struct wl_resource *surface) {
++	dmabuf_send_feedback(client, resource, id);
++}
++
++static const struct zwp_linux_dmabuf_v1_interface dmabuf_impl = {
++	.destroy = dmabuf_destroy_req,
++	.create_params = dmabuf_create_params,
++	.get_default_feedback = dmabuf_get_default_feedback,
++	.get_surface_feedback = dmabuf_get_surface_feedback,
++};
++
++static void dmabuf_bind(struct wl_client *client, void *data,
++		uint32_t version, uint32_t id) {
++	struct wl_resource *resource = wl_resource_create(client,
++		&zwp_linux_dmabuf_v1_interface, (int)version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(resource, &dmabuf_impl, data, NULL);
++	if (version < 4) {
++		for (size_t i = 0; i < DMABUF_FORMAT_COUNT; i++) {
++			uint64_t m = DMABUF_FORMATS[i].modifier;
++			if (version >= 3) {
++				zwp_linux_dmabuf_v1_send_modifier(resource,
++					DMABUF_FORMATS[i].format, (uint32_t)(m >> 32),
++					(uint32_t)m);
++			} else if (m == DRM_FORMAT_MOD_INVALID) {
++				zwp_linux_dmabuf_v1_send_format(resource,
++					DMABUF_FORMATS[i].format);
++			}
++		}
++	}
++}
++
++/** Opens the GPU and writes the format table. False leaves the path off. */
++static bool gpu_init(struct wdc_server *server) {
++	/*
++	 * A machine can have several virtio-gpu devices and only some of them
++	 * with 3D; the first that has it is the one applications must draw on.
++	 */
++	char node[64] = "";
++	const char *forced = getenv("WDCOMP_DRM_NODE");
++	for (int i = 128; i < 136 && server->drm_fd < 0; i++) {
++		if (forced) snprintf(node, sizeof node, "%s", forced);
++		else snprintf(node, sizeof node, "/dev/dri/renderD%d", i);
++		int fd = open(node, O_RDWR | O_CLOEXEC);
++		if (fd >= 0) {
++			uint64_t value = 0;
++			struct drm_virtgpu_getparam param = {
++				.param = VIRTGPU_PARAM_3D_FEATURES,
++				.value = (uint64_t)(uintptr_t)&value,
++			};
++			if (ioctl(fd, DRM_IOCTL_VIRTGPU_GETPARAM, &param) == 0 && value) {
++				server->drm_fd = fd;
++			} else {
++				close(fd);
++			}
++		}
++		if (forced) break;
++	}
++	struct stat st;
++	if (server->drm_fd < 0 || fstat(server->drm_fd, &st) != 0) {
++		logmsg("no virtio-gpu device with 3D found");
++		return false;
++	}
++	server->drm_dev = st.st_rdev;
++
++	struct { uint32_t format; uint32_t pad; uint64_t modifier; }
++		table[DMABUF_FORMAT_COUNT];
++	memset(table, 0, sizeof table);
++	for (size_t i = 0; i < DMABUF_FORMAT_COUNT; i++) {
++		table[i].format = DMABUF_FORMATS[i].format;
++		table[i].modifier = DMABUF_FORMATS[i].modifier;
++	}
++	int fd = memfd_create("wdcomp-formats", MFD_CLOEXEC);
++	if (fd < 0 || write(fd, table, sizeof table) != (ssize_t)sizeof table) {
++		logmsg("could not write the format table: %s", strerror(errno));
++		return false;
++	}
++	server->format_table_fd = fd;
++	server->format_table_size = sizeof table;
++	wl_global_create(server->display, &zwp_linux_dmabuf_v1_interface, 4,
++		server, dmabuf_bind);
++	logmsg("GPU path on: %s", node);
++	return true;
++}
++
+ /* ------------------------------------------------------------------ */
+ /* Clipboard                                                           */
+ /*                                                                     */
+@@ -4654,6 +5085,8 @@ static void usage(FILE *out) {
+ 		"  -l, --layout NAME   xkb keyboard layout (default us)\n"
+ 		"      --variant NAME  xkb layout variant\n"
+ 		"      --no-force-shm  do not push the client's toolkit off the GPU\n"
++		"      --gpu           take the application's GPU buffers (virtio-gpu)\n"
++		"                      and send the host their resource numbers\n"
+ 		"  -v, --verbose       log damage rectangles and protocol detail\n"
+ 		"  -h, --help          this\n"
+ 		"\n"
+@@ -4691,11 +5124,13 @@ int main(int argc, char **argv) {
+ 		.max_frames = 0,
+ 		.running = true,
+ 		.x_display = -1,
++		.drm_fd = -1,
+ 		.xwm_fd = -1,
+ 		.x_listen = {-1, -1},
+ 	};
+ 	const char *socket_name = "wayland-wd";
+ 	bool force_shm = true;
++	bool gpu = false;
+ 	bool ipc_mode = false;
+ 	const char *layout = "us";
+ 	const char *variant = NULL;
+@@ -4709,6 +5144,7 @@ int main(int argc, char **argv) {
+ 		{"layout", required_argument, NULL, 'l'},
+ 		{"variant", required_argument, NULL, 'V'},
+ 		{"no-force-shm", no_argument, NULL, 'S'},
++		{"gpu", no_argument, NULL, 'G'},
+ 		/* Long-only: -S is taken, and this is not a thing anyone types twice. */
+ 		{"scale", required_argument, NULL, 'C'},
+ 		{"output", required_argument, NULL, 'O'},
+@@ -4782,6 +5218,9 @@ int main(int argc, char **argv) {
+ 		case 'S':
+ 			force_shm = false;
+ 			break;
++		case 'G':
++			gpu = true;
++			break;
+ 		case 'X':
+ 			server.xwayland = true;
+ 			break;
+@@ -4864,6 +5303,8 @@ int main(int argc, char **argv) {
+ 		&server, cursor_manager_bind);
+ 	wl_global_create(server.display, &wp_viewporter_interface, 1, &server,
+ 		viewporter_bind);
++	/* Without a GPU the applications are kept on shm, as before. */
++	if (gpu && gpu_init(&server)) force_shm = false;
+ 
+ 	wl_event_loop_add_signal(server.loop, SIGINT, handle_signal, &server);
+ 	wl_event_loop_add_signal(server.loop, SIGTERM, handle_signal, &server);

@@ -880,7 +880,7 @@ per Ubuntu release.
 Measured on 26.04: base image 831 s, 7.3 GB on disk. First clone: login screen about 35 s
 after the VM started; second clone: guest agent up after the reboot 25 s after `--create`.
 Checked on the clones: host name, user and groups, chosen password, SSH key, root file
-system grown to 38 GB, guest agent, different machine ids. 24.04 was not run yet.
+system grown to 38 GB, guest agent, different machine ids. 24.04 (noble) was run later: base image in 500 s, the clone at the login screen about two minutes after start, chosen password accepted, 38 GB file system.
 
 The disk size in the New sheet now starts at 20 GB, because a disk cannot be smaller than
 the base image.

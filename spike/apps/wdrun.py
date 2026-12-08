@@ -225,6 +225,37 @@ def snap_shims():
     return SNAP_SHIMS
 
 
+BUS_OVERRIDES = os.path.join(RUNTIME, "topwork-apps-bus")
+
+
+def bus_overrides():
+    """A data folder, first in the private bus's search path, that replaces one service.
+
+    The keyring's service (`org.freedesktop.secrets`) is started as
+    `gnome-keyring-daemon --start`, which hands over to the keyring daemon of the user's
+    login session if there is one. That daemon answers on the user's bus, never on the
+    private one, so the name is not taken and the caller waits 25 seconds. The desktop
+    portal asks for it when it starts, and every GTK program waits for the portal: on
+    Ubuntu 24.04 each window came 25 seconds late and the terminal not at all. Here the
+    service ends at once when such a daemon exists, and is started as usual otherwise.
+    """
+    services = os.path.join(BUS_OVERRIDES, "dbus-1", "services")
+    script = os.path.join(BUS_OVERRIDES, "secrets")
+    try:
+        os.makedirs(services, exist_ok=True)
+        with open(script, "w") as file:
+            file.write(
+                "#!/bin/sh\n"
+                f'[ -S "{RUNTIME}/keyring/control" ] && exit 1\n'
+                "exec /usr/bin/gnome-keyring-daemon --start --foreground --components=secrets\n")
+        os.chmod(script, 0o755)
+        with open(os.path.join(services, "org.freedesktop.secrets.service"), "w") as file:
+            file.write(f"[D-BUS Service]\nName=org.freedesktop.secrets\nExec={script}\n")
+    except OSError:
+        return None
+    return BUS_OVERRIDES
+
+
 def take_file(connection, request):
     """`put <size> <name>` and then the bytes: saved under ~/Topwork. Answers with the path."""
     try:
@@ -384,6 +415,10 @@ def serve(connection, number):
             bus_environment = dict(
                 environment, WAYLAND_DISPLAY=socket_name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
             bus_environment.pop("DISPLAY", None)
+            overrides = bus_overrides()
+            if overrides:
+                bus_environment["XDG_DATA_DIRS"] = (
+                    overrides + ":" + bus_environment.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share"))
             daemon = subprocess.Popen(
                 ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
                 stdout=subprocess.PIPE, env=bus_environment, text=True)

@@ -1777,3 +1777,31 @@ a person at the Mac.
   no Dock icon (the framework documentation requires an ordinary application); devices in
   use by macOS, such as a mounted USB stick; notarization of a build with an embedded
   profile.
+
+## Linux programs as Mac windows on Ubuntu 24.04
+
+Tested by script on `check2404` (24.04.5, kernel 6.8, GNOME 46, 8 GB) on 2026-12-08, with
+the screen unattended. A test by a person is pending.
+
+- **Setup.** `Topwork --programs-setup check2404` completes; 24 programs are listed.
+- **Fault found: 25 seconds to the first window, and no Terminal.** The desktop portal
+  requests `org.freedesktop.secrets` when it starts. The service is started as
+  `gnome-keyring-daemon --start`, which hands over to the keyring daemon of the login
+  session (`discover_other_daemon: 1`). That daemon answers on the bus of the user, so the
+  name is never taken on the private bus of the program and the request ends after 25
+  seconds. On 24.04, GTK programs wait for the portal before the first window, and
+  `gnome-terminal-server` exceeded the activation timeout of `gnome-terminal`. On 26.04
+  the same timeout occurred but delayed only the portal.
+- **Correction.** The private bus is given a data directory, first in `XDG_DATA_DIRS`,
+  with a replacement `org.freedesktop.secrets.service`. The replacement ends at once when
+  a keyring daemon of the login session exists (`$XDG_RUNTIME_DIR/keyring/control`) and
+  starts the keyring as before otherwise. Consequence: programs in this mode have no
+  secret service while a desktop session is logged in, as before the correction.
+- **Result on 24.04.** Calculator, Text Editor, Terminal, Files, Settings and Firefox are
+  displayed within about one second (Firefox two) and are drawn correctly with the Yaru
+  theme. Text typed by script appears in Text Editor. The menu of Text Editor is displayed
+  as a popup.
+- **Result on 26.04.** Text Editor, Terminal, Ptyxis and Settings are displayed within
+  one second; the portal timeout no longer occurs.
+- **Not tested on 24.04.** Use by a person, snaps from a terminal, notifications, sound,
+  opening files from the Finder, launchers in the Dock.

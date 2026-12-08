@@ -79,7 +79,7 @@ stored in `~/Library/Caches/Topwork`.
 
 This mode is used to work with Linux programs beside Mac applications without the Ubuntu
 desktop. It was introduced in version 0.4.0 and requires version 0.4.1 or later, GPU
-acceleration and macOS 27. It has been used on Ubuntu 26.04 only.
+acceleration and macOS 27.
 
 ### Use
 
@@ -235,14 +235,14 @@ All tests were performed on one Mac.
 | Mac | Apple M5, 16 GB memory, macOS 27.0 |
 | Guests | Ubuntu 24.04.5 (kernel 6.8, GNOME 46) and Ubuntu 26.04.1 (kernel 7.0, GNOME 50) |
 | OpenGL | glmark2, Firefox with WebGL 2, GTK 4 programs, SuperTuxKart, Stellarium; 7,334 of 9,196 piglit tests for OpenGL 3.0 to 4.1 pass |
-| Linux programs as Mac windows | Ubuntu 26.04: Ptyxis, Text Editor, Files, Firefox, SuperTuxKart, with a US keyboard layout |
+| Linux programs as Mac windows | Ubuntu 26.04, by a person: Ptyxis, Text Editor, Files, Firefox, SuperTuxKart, with a US keyboard layout. Ubuntu 24.04, by script: Calculator, Text Editor, Terminal, Files, Settings and Firefox opened, text typed, a menu opened |
 | Build | Swift 6.4.2, Command Line Tools without Xcode |
 
 ## Known limitations
 
 - Other Macs and other macOS versions are untested. The notarized disk image has been
   opened only on the Mac that built it.
-- Linux programs as Mac windows: Ubuntu 24.04 is untested. All Linux windows of a virtual
+- Linux programs as Mac windows: on Ubuntu 24.04 the mode was tested by script only. All Linux windows of a virtual
   machine belong to one macOS process, so the menu bar shows "Topwork VM" and Mission
   Control groups them. Drag and drop between Mac and Linux windows and input methods that
   compose text are unsupported. Keyboard layouts other than US, opening files from the
@@ -258,14 +258,13 @@ All tests were performed on one Mac.
 
 1. Program support included in the base image, so that no setup, SSH key or build in Ubuntu
    is required.
-2. Linux programs as Mac windows on Ubuntu 24.04.
-3. Each Linux program presented to macOS as a separate application.
-4. Drag and drop between Mac and Linux windows.
-5. USB pass-through (`VZUSBPassthroughDevice`).
-6. Guest memory optimization: crash-dump reservation removed, desktop session started only
+2. Each Linux program presented to macOS as a separate application.
+3. Drag and drop between Mac and Linux windows.
+4. USB pass-through (`VZUSBPassthroughDevice`): implemented, not yet tested with a device.
+5. Guest memory optimization: crash-dump reservation removed, desktop session started only
    on request, compressed swap.
-7. Rendering in a separate process, to contain faults of OpenGL on macOS.
-8. Contribution of the virglrenderer patches upstream.
+6. Rendering in a separate process, to contain faults of OpenGL on macOS.
+7. Contribution of the virglrenderer patches upstream.
 
 ## Licence
 

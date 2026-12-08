@@ -8,14 +8,38 @@ hostname: topwork-base
 users: []
 
 package_update: true
-packages:
-  - ubuntu-desktop-minimal
-  - spice-vdagent
-  # The cloud image ships the trimmed "virtual" kernel flavour. The generic one adds
-  # linux-modules-extra (sound and other drivers the desktop needs).
-  - linux-image-generic
+
+write_files:
+  # Program support: Linux programs as Mac windows. See spike/apps/install-base.sh.
+  - path: /usr/local/lib/topwork-apps/install-base.sh
+    encoding: b64
+    content: @@PROGRAMS_INSTALL_B64@@
+  - path: /usr/local/lib/topwork-apps/wdrun.py
+    encoding: b64
+    content: @@PROGRAMS_RUNNER_B64@@
+  - path: /usr/local/lib/topwork-apps/wdnotify.py
+    encoding: b64
+    content: @@PROGRAMS_NOTIFY_B64@@
+  - path: /usr/local/lib/topwork-apps/wdcomp-gpu.patch
+    encoding: b64
+    content: @@PROGRAMS_PATCH_B64@@
 
 runcmd:
+  # Program support is built first. On Ubuntu 24.04 the desktop install hands the network
+  # to NetworkManager, and host names are not resolved for the rest of this boot.
+  - |
+    if sh /usr/local/lib/topwork-apps/install-base.sh > /var/log/topwork-programs.log 2>&1; then
+      echo TOPWORK-PROGRAMS-OK > /dev/hvc0
+    else
+      tail -n 20 /var/log/topwork-programs.log > /dev/hvc0
+      echo TOPWORK-PROGRAMS-FAILED > /dev/hvc0
+    fi
+  # The cloud image ships the trimmed "virtual" kernel flavour. The generic one adds
+  # linux-modules-extra (sound and other drivers the desktop needs).
+  - |
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q ubuntu-desktop-minimal spice-vdagent \
+        linux-image-generic > /var/log/topwork-desktop.log 2>&1 \
+        || tail -n 30 /var/log/topwork-desktop.log > /dev/hvc0
   - apt-get remove -y gnome-initial-setup || true
   - apt-get clean
   # Copies must not share an identity: an empty machine-id is made anew at the next boot.
@@ -23,7 +47,8 @@ runcmd:
   - rm -f /var/lib/dbus/machine-id
   # Tells the app, on the serial console, that everything is in place.
   - |
-    if dpkg -s ubuntu-desktop-minimal linux-image-generic spice-vdagent >/dev/null 2>&1; then
+    if dpkg -s ubuntu-desktop-minimal linux-image-generic spice-vdagent >/dev/null 2>&1 \
+        && [ -x /usr/local/lib/topwork-apps/wdcomp ]; then
       echo TOPWORK-BASE-OK > /dev/hvc0
     else
       echo TOPWORK-BASE-FAILED > /dev/hvc0

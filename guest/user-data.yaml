@@ -6,7 +6,8 @@ users:
   - name: ubuntu
     gecos: Ubuntu
     shell: /bin/bash
-    groups: [adm, audio, cdrom, dialout, dip, plugdev, sudo, video]
+    # render: Linux programs opened as Mac windows draw on the GPU without a desktop session.
+    groups: [adm, audio, cdrom, dialout, dip, plugdev, render, sudo, video]
     sudo: ALL=(ALL) NOPASSWD:ALL
     lock_passwd: false
     ssh_authorized_keys: [@@SSH_KEYS@@]
@@ -110,6 +111,9 @@ runcmd:
   - systemctl --global enable multipass-desktop-session-agent.service
   - systemctl enable --now multipass-desktop-poweroff.path
   - systemctl enable --now multipass-desktop-agent.service
+  # Program support (in the base image) is a service of the user. Lingering starts it at
+  # boot, whether or not anybody logs in.
+  - loginctl enable-linger ubuntu
 
 power_state:
   mode: reboot

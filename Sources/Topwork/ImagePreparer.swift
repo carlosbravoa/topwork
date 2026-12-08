@@ -93,14 +93,17 @@ struct ImagePreparer {
     /// Size of the base image. A virtual machine's disk can be larger, never smaller.
     static let baseDiskGiB = 12
 
+    /// The number goes up when what the base image holds changes. 2: program support.
+    static let baseVersion = 2
+
     /// The cloud image with the desktop installed and nothing personal on it. Installing
     /// takes 10 minutes or more, so it is done once per Ubuntu release and kept; every new
     /// virtual machine then starts as a copy, which on APFS is made at once and takes no
     /// space until the copy changes.
     private func desktopBaseImage(hdiutil: String) async throws -> URL {
         let release = instance.settings.release
-        // The number goes up when what the base image holds changes.
-        let base = cacheDirectory.appendingPathComponent("\(release)-desktop-base-1.raw")
+        let base = cacheDirectory.appendingPathComponent(
+            "\(release)-desktop-base-\(Self.baseVersion).raw")
         let marker = base.appendingPathExtension("building")
 
         // Another virtual machine may be building it right now. Then wait for that one.
@@ -135,8 +138,15 @@ struct ImagePreparer {
         try handle.close()
 
         let seed = scratch.appendingPathComponent("seed.iso")
+        let userData = try guestResource("template-user-data.yaml")
+            .replacingOccurrences(
+                of: "@@PROGRAMS_INSTALL_B64@@", with: try programsBase64("install-base.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("wdrun.py"))
+            .replacingOccurrences(of: "@@PROGRAMS_NOTIFY_B64@@", with: try programsBase64("wdnotify.py"))
+            .replacingOccurrences(
+                of: "@@PROGRAMS_PATCH_B64@@", with: try programsBase64("wdcomp-gpu.patch"))
         try makeSeedISO(
-            userData: try guestResource("template-user-data.yaml"), hostName: "topwork-base",
+            userData: userData, hostName: "topwork-base",
             at: seed, hdiutil: hdiutil)
 
         // Kept after a failure too: it says what went wrong inside the guest.
@@ -157,10 +167,16 @@ struct ImagePreparer {
 
         let output = (try? String(decoding: Data(contentsOf: console), as: UTF8.self)) ?? ""
         guard output.contains("TOPWORK-BASE-OK") else {
+            let what = output.contains("TOPWORK-PROGRAMS-FAILED") ? "program support" : "the Ubuntu desktop"
             throw PoCError(
-                "Installing the Ubuntu desktop failed. The guest's messages are in \(console.path).")
+                "Installing \(what) failed. The guest's messages are in \(console.path).")
         }
         try fm.moveItem(at: partial, to: base)
+        // Earlier base images are no longer used. Disks made from them do not depend on them.
+        for version in 1..<Self.baseVersion {
+            try? fm.removeItem(
+                at: cacheDirectory.appendingPathComponent("\(release)-desktop-base-\(version).raw"))
+        }
         log("Desktop base image ready after \(Int(Date().timeIntervalSince(started))) s")
         return base
     }
@@ -257,6 +273,10 @@ struct ImagePreparer {
     }
 
     private func guestResource(_ name: String) throws -> String {
+        try resource("guest/\(name)")
+    }
+
+    private func resource(_ path: String) throws -> String {
         // The VM helper app is nested in the main app, which holds the guest files.
         let main = Bundle.main.bundleURL
         let candidates = [
@@ -264,10 +284,14 @@ struct ImagePreparer {
             main.appendingPathComponent("../../Resources").standardizedFileURL,
         ]
         for directory in candidates.compactMap({ $0 }) {
-            let url = directory.appendingPathComponent("guest/\(name)")
+            let url = directory.appendingPathComponent(path)
             if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
         }
-        throw PoCError("guest/\(name) is missing from the app bundle. Run `make build`.")
+        throw PoCError("\(path) is missing from the app bundle. Run `make build`.")
+    }
+
+    private func programsBase64(_ name: String) throws -> String {
+        Data(try resource("programs/spike/apps/\(name)").utf8).base64EncodedString()
     }
 
     private func base64(_ name: String) throws -> String {

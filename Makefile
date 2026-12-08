@@ -71,7 +71,7 @@ build: $(VIRGL)
 	# laid out as in the source so that the scripts find each other.
 	mkdir -p $(APP)/Contents/Resources/programs/scripts $(APP)/Contents/Resources/programs/spike/apps
 	cp scripts/apps-setup.sh scripts/guest-ssh.sh scripts/guest-ip.sh $(APP)/Contents/Resources/programs/scripts/
-	cp spike/apps/install.sh spike/apps/wdrun.py spike/apps/wdnotify.py spike/apps/wdcomp-gpu.patch \
+	cp spike/apps/install.sh spike/apps/install-base.sh spike/apps/wdrun.py spike/apps/wdnotify.py spike/apps/wdcomp-gpu.patch \
 		$(APP)/Contents/Resources/programs/spike/apps/
 	# Vulkan for the guest: virglrenderer loads MoltenVK by name from here.
 	cp $(MOLTENVK) $(APP)/Contents/Frameworks/libMoltenVK.dylib

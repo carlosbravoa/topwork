@@ -1807,3 +1807,49 @@ the screen unattended. A test by a person is pending.
   one second; the portal timeout no longer occurs.
 - **Not tested on 24.04.** Use by a person, snaps from a terminal, notifications, sound,
   opening files from the Finder, launchers in the Dock.
+
+## Program support in the base image
+
+Since base image version 2 (`<release>-desktop-base-2.raw`), program support is installed
+while the base image is built. `Set Up Programs` remains for virtual machines created from
+an earlier base image.
+
+- **Base image.** `guest/template-user-data.yaml` writes `wdrun.py`, `wdnotify.py`,
+  `wdcomp-gpu.patch` and `spike/apps/install-base.sh` to `/usr/local/lib/topwork-apps` and
+  runs the script. The script installs the build packages, builds `wdcomp` from Finestra at
+  the pinned commit with the patch, and enables `/etc/systemd/user/topwork-apps.service`
+  for all users (`systemctl --global enable`). The unit has `ConditionGroup=render`.
+- **Virtual machine.** `guest/user-data.yaml` adds the user `ubuntu` to the group `render`
+  and enables lingering, so the service is started at boot without a login.
+- **Order of the build.** Program support is built before the desktop is installed. With
+  the reverse order, the build failed on Ubuntu 24.04: after the desktop install, host
+  names were no longer resolved in the same boot ("Temporary failure resolving
+  'ports.ubuntu.com'"). The desktop is installed from `runcmd` for this reason, and no
+  longer from `packages`.
+- **Failure of the program support build.** The result is written to the serial console
+  (`TOPWORK-PROGRAMS-OK` or `TOPWORK-PROGRAMS-FAILED` with the last 20 lines of the log).
+  A failure fails the base image build, so that no base image without program support
+  is kept.
+- **Earlier base images.** After a base image is built, base images of the same release
+  with a lower version number are deleted from the cache. Disks created from them are
+  independent copies.
+- **Precedence.** A unit installed by `install.sh` in `~/.config/systemd/user` takes
+  precedence over the unit of the base image. `Set Up Programs` therefore also serves as
+  the update path for the runner.
+- **Open.** The runner in the base image is as old as the base image. A virtual machine
+  does not receive a newer `wdrun.py` when Topwork is updated. A version check through the
+  guest channel is a possible solution.
+- **Open, requested by Carlos on 2026-12-08, deferred.** Password keyring for Linux
+  programs while a desktop session is logged in (see the section on Ubuntu 24.04).
+
+Measured on 2026-12-08 with the final build order, both base images built at the same
+time: Ubuntu 26.04 (`base26b`) 379 s, Calculator displayed 30 s after the base image was
+ready; Ubuntu 24.04 (`base24`) 382 s, list of 24 programs answered 2 min 24 s after the
+base image was ready (first boot), Calculator displayed after the restart of the first
+boot, service active, user in `render`.
+
+Measured before, with the first build order, Ubuntu 26.04 (`base26`): base image built in
+381 s, 7.4 GB on disk. The list of 22 programs was answered 27 s after the base image was ready. Text
+Editor was displayed 1 s after the request. After the restart of the first boot the service
+was active from `/etc/systemd/user`, Calculator was displayed, lingering was enabled and
+the user was in `render`.

@@ -59,8 +59,8 @@ are running. The functions of the manager are listed below.
 ### Creation time
 
 The first virtual machine of an Ubuntu release requires 8 to 15 minutes. During this time
-the Ubuntu cloud image is downloaded (600 to 900 MB, checksum verified) and the desktop is
-installed into a base image. Later virtual machines of the same release are created as
+the Ubuntu cloud image is downloaded (600 to 900 MB, checksum verified) and the desktop and
+program support are installed into a base image. Later virtual machines of the same release are created as
 copies of the base image and reach the login screen in about 30 seconds. Base images are
 stored in `~/Library/Caches/Topwork`.
 
@@ -103,11 +103,13 @@ acceleration and macOS 27.
 
 ### Setup
 
-Program support is installed once in each virtual machine. The virtual machine is started,
-and **Set Up Programs** is selected in the manager; the command
-`Topwork --programs-setup <vm>` has the same effect. The setup requires an SSH key of the
-Mac in `~/.ssh` that existed when the virtual machine was created, and Internet access. It
-takes a few minutes.
+Program support is part of the base image. A virtual machine created with this version of
+Topwork lists its programs after its first start, without further steps.
+
+A virtual machine created with Topwork 0.4.1 or earlier receives program support through
+**Set Up Programs** in the manager, or through the command `Topwork --programs-setup <vm>`,
+while it is running. This setup requires an SSH key of the Mac in `~/.ssh` that existed
+when the virtual machine was created, and Internet access. It takes a few minutes.
 
 ### Design
 
@@ -256,11 +258,10 @@ All tests were performed on one Mac.
 
 ## Roadmap
 
-1. Program support included in the base image, so that no setup, SSH key or build in Ubuntu
-   is required.
-2. Each Linux program presented to macOS as a separate application.
-3. Drag and drop between Mac and Linux windows.
-4. USB pass-through (`VZUSBPassthroughDevice`): implemented, not yet tested with a device.
+1. Each Linux program presented to macOS as a separate application.
+2. Drag and drop between Mac and Linux windows.
+3. USB pass-through (`VZUSBPassthroughDevice`): implemented, not yet tested with a device.
+4. Password keyring available to Linux programs while a desktop session is logged in.
 5. Guest memory optimization: crash-dump reservation removed, desktop session started only
    on request, compressed swap.
 6. Rendering in a separate process, to contain faults of OpenGL on macOS.

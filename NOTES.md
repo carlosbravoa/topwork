@@ -1775,8 +1775,10 @@ a person at the Mac.
   was connected to the Mac, so no device has been attached yet.
 - **Open.** The first attach; the consent dialogue of macOS; behaviour while the helper has
   no Dock icon (the framework documentation requires an ordinary application); devices in
-  use by macOS, such as a mounted USB stick; notarization of a build with an embedded
-  profile.
+  use by macOS, such as a mounted USB stick.
+- **Notarization.** A disk image built with the embedded profile and the USB entitlement
+  was accepted by Apple on 2026-12-08 (not published). With that build a program was
+  opened through its launcher and the USB device list was read.
 
 ## Linux programs as Mac windows on Ubuntu 24.04
 

@@ -1505,3 +1505,241 @@ uploads really read: one slice per cube face or plain texture, `depth` slices fo
 array textures. Worth sending upstream with the other changes.
 After the fix the same race draws lit ground and scenery, and the message no longer
 appears in `vm.log`. Carlos confirmed it on screen.
+
+## Roadmap detail, moved from the README on 2026-12-07
+
+The README now lists the roadmap in one line per item. The detail it held until then
+follows unchanged, including the multipassd copy procedure and the configuration switches
+for development.
+
+### Roadmap (old README)
+
+The list is in six parts: desktop integration, Linux programs as Mac windows, what cannot
+be done today, what is worth trying later, further optimizations, and smaller gaps.
+
+#### Next: desktop integration
+
+In this order. Each item ends with a test on `check2404` and `check2604`.
+
+1. **Sleep and wake, tested for real.** Done so far: the app sets the guest clock after
+   every pause, shuts the guest down properly when it quits, and no longer blocks a logout
+   or shutdown of the Mac. Still to do, and it needs someone at the Mac:
+   - A short lid close worked (VM paused, resumed, clock set right; see NOTES.md). Still
+     to do: a whole night. Check the log lines
+     ("Host is going to sleep: VM paused", "Host woke up: VM resumed", "time ok"), the
+     guest, sound, the network, shared folders and forwarded ports afterwards.
+   - Log out of the Mac and shut it down with a VM running; the guest should stop cleanly.
+   - Move the window between a Retina and a plain display, and unplug a display.
+2. **Drag and drop of files.**
+   - Stage 1, Mac to Ubuntu: done. Dropped files go to `~/Downloads` and Ubuntu shows a
+     notification. Tested with `--send`, and Carlos confirmed a drop with the mouse on a
+     new 26.04 virtual machine. Whether the notification appeared was not reported.
+   - Stage 2, the drop lands on the program under the pointer: probably not possible on
+     the GNOME desktop. Thought through, not tried: while something is dragged on the Mac,
+     the VM's view gets no pointer events, so Ubuntu's pointer does not follow; and a drag
+     started by a helper through Xwayland needs a real pressed button, which a helper
+     cannot fake for Wayland programs. A compositor of our own sees and decides both, so
+     this moves to the programs mode below.
+   - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
+     to be told where the window ends. To be designed after stage 2, and it may be easier
+     in the programs mode below, where the app's own compositor sees every drag.
+3. **USB pass-through.** macOS 27 has a public API for exactly this:
+   `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
+   devices listed by the new AccessoryAccess framework.
+   - Tested: macOS kills a program that is signed ad hoc and carries the entitlement
+     `com.apple.developer.accessory-access.usb` (it ends with signal 9 at launch). So USB
+     needs the app signed with a certificate of a paid developer account and a
+     provisioning profile that grants this entitlement. Whether Apple grants it to every
+     account or only on request is not known yet.
+   - With that in place: add a USB controller to the VM, a "USB" menu in the VM window
+     listing the Mac's devices, attach and detach while running, and handle unplugging.
+   - Test with a USB stick, a serial adapter and a webcam.
+
+#### Linux programs as Mac windows
+
+In the app since 0.4.0; "Programs" under "Using the app" says how to use it. This part
+says how it works and what is left.
+
+**How it works.** A small headless Wayland compositor runs in the guest, one per program:
+`wdcomp` from [Finestra](https://github.com/carlosbravoa/finestra), which shows Linux
+programs in a browser, with a patch of Topwork's (`spike/apps/wdcomp-gpu.patch`). The
+programs connect to it, and it hands every window to the Mac, where each becomes an
+`NSWindow`. `wdcomp` speaks the Wayland protocols and runs Xwayland for X11 programs.
+
+What Topwork adds is the transport. It owns the guest's GPU device, so the compositor takes
+the program's GPU buffer, asks the kernel for its virtio-gpu resource number and sends only
+that number over the guest channel. The app already holds that resource as a texture and
+shows it in the window without a copy. Programs keep OpenGL. Measured at 60 frames a
+second, against sending pixels: the guest's processor use fell from 172% to 6% in a 3D
+test, and the guest sends 2 kB/s instead of 12 to 16 MB/s.
+
+A runner in the guest (`spike/apps/wdrun.py`, a service of the user) lists the programs
+from their `.desktop` files, starts them in a session that looks like Ubuntu's to them
+(session bus, desktop name, themes), and passes notifications on. On the Mac, each
+program gets a small launcher app that stands for it in the Dock, and the keyboard layout
+of the Mac goes to the guest as an xkb keymap.
+
+**Other ways that were considered:** forwarding the Wayland protocol to the Mac (waypipe,
+or the virtio-gpu "cross-domain" context of ChromeOS), which needs a complete compositor
+on the Mac; keeping GNOME and showing each of its windows, as WSLg does; X11 only (Xpra,
+XQuartz), which leaves out Wayland programs and the GPU.
+
+**Done:** windows, menus and pop-ups, resizing from both sides, Retina scale; the text
+clipboard both ways; programs listed in the manager and in the Dock menu; a Dock icon per
+program; launcher apps and Open With; the Mac's keyboard layout; notifications; snaps, also
+from the Linux terminal; switching between desktop and programs while running; setup from
+the app.
+
+**Next:**
+
+1. Program support in the base image, so that a new virtual machine has it from the
+   start, with no SSH key, no build in the guest and no button.
+2. Ubuntu 24.04, which has not been tried.
+3. Each program as an app of its own to macOS: its name in the menu bar, its own entry in
+   Mission Control and Cmd-Tab. Today every Linux window of a machine belongs to one
+   process, "Topwork VM".
+4. Drag and drop between Mac and Linux windows, which the compositor makes possible (see
+   "Drag and drop of files" above).
+5. Input methods that compose text.
+6. A person in front of the screen for what was only checked by script: other keyboard
+   layouts and dead keys, opening files from the Finder, notifications, sound.
+7. The engine (VM, GPU device, guest channel, image preparation) as a library target of
+   its own.
+
+The two general fixes found in `wdcomp` on the way are open as pull requests at Finestra;
+the GPU changes stay a patch here. NOTES.md has the measurements and the findings.
+
+#### Not feasible right now
+
+- **OpenGL 4.2 and later in the guest.** virgl draws with Apple's OpenGL, which ends at 4.1
+  and is no longer developed. So there are no compute shaders and no shader storage buffers,
+  and programs that need them (Blender needs 4.3) do not run. The other way, OpenGL on top
+  of Vulkan (Zink), was tried and is not ready: on MoltenVK Zink does not start, and on
+  KosmicKrisp it starts but offers only OpenGL 2.1 at half the speed, because Metal has no
+  geometry shaders and no transform feedback (see "Vulkan (experimental)" below). This
+  changes only if a Vulkan driver for the Mac emulates those features.
+- **Vulkan on Ubuntu 24.04, or on the stock 26.04 kernel.** The guest needs Linux 7.2 or
+  later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
+  or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
+  proposed pocket.
+
+#### To explore later
+
+1. **Drawing in a process of its own.** Apple's OpenGL can crash, abort or hang the GPU on
+   what a guest program asks for, and that takes the VM with it. The cases found are worked
+   around (see NOTES.md), but only a separate process would contain the ones not found yet,
+   and it would also put a real boundary between guest GPU commands and the app.
+2. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run. Next: real
+   programs and games, and what MoltenVK lacks for them.
+3. **Zink again, as the Mac Vulkan drivers grow.** Repeat the test with newer KosmicKrisp
+   and MoltenVK releases. Also open: why Zink on Wayland EGL fails to create its screen.
+4. **The OpenGL tests that still fail.** Of 9,196 piglit tests, 1,366 fail: about 1,000 in
+   double-precision shader arithmetic, 145 in GLSL 1.30 (clip distances, old colour
+   interpolation), 111 multisample, 47 tessellation. None of the causes is known yet; some
+   may be faults of Apple's OpenGL that cannot be fixed from here.
+5. **Sending the virglrenderer changes upstream.** The app carries one patch for Apple's
+   OpenGL. Parts of it would help any virglrenderer user on macOS.
+6. **Other Macs and macOS versions.** Everything was run on one Apple M5 with macOS 27.0.
+
+#### Further optimizations
+
+For the last pass, when the product is more finished. Not started on purpose.
+
+**Memory of the guest.** Measured on the 26.04 machine with 4 GB and no program open
+(NOTES.md, "Where the guest's memory goes"): about 1.6 GB goes to things the programs do
+not need.
+
+1. The crash-dump reservation. Ubuntu 26.04 has `kdump-tools` on by default, and the kernel
+   keeps 512 MB aside for it at boot, so a 4 GB machine reports 3.3 GB. Remove it in the
+   setup of new machines (and offer it for existing ones). Cost: no kernel crash dumps.
+2. The desktop when only programs are wanted. A machine started for its programs still
+   starts the login screen, and with automatic login a whole GNOME session (about 1.1 GB).
+   Start the desktop only for Show Desktop and stop it for Hide Desktop. Needs the guest
+   agent to switch between the two.
+3. Compressed swap in memory (zram). There is no swap, so when memory runs out everything
+   stalls at once.
+4. Smaller ones: the runner keeps the image library loaded for icons (51 MB), and each
+   program has its own session bus and notification helper.
+
+**Not measured yet:** how long a program takes to open, cold and warm (Firefox took 28
+seconds once after a restart), and the memory with automatic login off.
+
+#### Smaller gaps
+
+- Port forwarding carries TCP only, not UDP.
+- Now and then a VM does not stop when Ubuntu powers off, and the app stops it by force
+  after 90 seconds. Seen on fresh virtual machines shortly after their first boot; cause
+  not known (see "Desktop base image" in NOTES.md).
+- The desktop base image is never refreshed, so a virtual machine made from an old one has
+  more updates to install. There is no button to rebuild it; deleting it from
+  `~/Library/Caches/Topwork` does that.
+- The manager's buttons for adding and removing a forwarded port were not clicked by hand;
+  forwarding was tested through the config file and `--forward`.
+- VMs created with 0.1.0 keep their old guest agent until it is updated by hand (see "Port
+  forwarding"). The app could offer the update; the work above changes the agent again.
+
+### Booting a copy of a Multipass instance
+
+Multipass keeps its instances under `/var/root`, so the copy needs `sudo`. The instance must be
+stopped; the original files are only read.
+
+```sh
+multipass stop my-instance
+sudo scripts/copy-multipass-instance.sh my-instance      # creates the PoC instance mp-my-instance
+```
+
+Then write `~/Library/Application Support/Topwork/mp-my-instance/config.json`.
+Take the sizes and `mac_addr` from `multipass/multipassd-vm-instances.json` in that directory:
+
+```json
+{
+  "cpus": 2,
+  "memoryMiB": 2048,
+  "diskPath": "multipass/ubuntu-24.04-server-cloudimg-arm64.asif",
+  "seedPath": "multipass/cloud-init-config.iso",
+  "macAddress": "52:54:00:xx:xx:xx",
+  "retina": false
+}
+```
+
+and run `make run INSTANCE=mp-my-instance`. Do not run the copy and the original at once.
+
+`gpuAcceleration: true` (macOS 27; the default for VMs created in the manager there) shows the
+guest on the app's own virtio-gpu device with OpenGL acceleration through virglrenderer, and
+the guest display follows the window size. The guest must have been created with it, or have
+the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's display, which
+stays attached because the framework only forwards keyboard and pointer when it is there.
+`customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
+second window, main window, and acceleration. `customGPUVulkan` offers the Vulkan features to a VM
+that was created without the Vulkan option; its kernel is then yours to take care of.
+
+#### Vulkan (experimental)
+
+The **Vulkan** option in the New sheet (`"vulkan": true`) gives the guest Vulkan 1.4 through
+Mesa's Venus driver, virglrenderer and MoltenVK. It needs GPU acceleration and Ubuntu 26.04,
+and is chosen when the VM is created, because the guest needs Linux 7.2 or later: the Mac
+maps GPU memory in 16 KB pages and older kernels do not tell Mesa. Ubuntu 26.04 ships 7.0, so
+the first boot adds the `resolute-proposed` pocket, pinned so that nothing is taken from it
+by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
+kernel still in testing. Only `vulkaninfo` and `vkcube` have been run.
+
+Vulkan does not raise the guest's OpenGL version above the 4.1 that virgl gives it. The
+way to get there would be Zink, Mesa's OpenGL on top of Vulkan, and it was tried with both
+Vulkan drivers for the Mac (when virgl still offered only OpenGL 2.1):
+
+- **MoltenVK** (the one in the app): Zink does not start; it needs a feature MoltenVK lacks.
+- **KosmicKrisp** (Mesa's driver, from Homebrew's `mesa`; tested, not shipped): Vulkan works
+  as on MoltenVK, and Zink starts, but offers only OpenGL 2.1, because Metal has no
+  geometry shaders and no transform feedback. It was also half as fast as the current
+  OpenGL path (glmark2, four scenes: 730 against 1425).
+
+So MoltenVK stays, and OpenGL keeps going through virgl. See [NOTES.md](NOTES.md).
+
+`retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
+gives it one pixel per point and stretches the picture: softer, but lighter to render. The
+guest side of this setting is fixed when the instance is created; to change it later, also
+write `1` or `2` to `/etc/multipass-desktop/scale` in the guest.
+
+`diskGiB` and `release` only apply when the disk is created. To start over, delete the
+instance directory.
+

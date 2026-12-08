@@ -1853,3 +1853,92 @@ Measured before, with the first build order, Ubuntu 26.04 (`base26`): base image
 Editor was displayed 1 s after the request. After the restart of the first boot the service
 was active from `/etc/systemd/user`, Calculator was displayed, lingering was enabled and
 the user was in `render`.
+
+## Stabilization for 1.0 beta (2026-12-08)
+
+The work plan is in `Docs/1.0-beta-plan.md`. This section records what was changed for it
+and how each change was verified.
+
+### File locations and names
+
+- `spike/apps/` is now `guest/programs/`: `programs-runner.py` (formerly `wdrun.py`),
+  `programs-notify.py` (formerly `wdnotify.py`), `install.sh`, `install-base.sh`,
+  `wdcomp-gpu.patch`. `scripts/apps-setup.sh` is now `scripts/programs-setup.sh`. In the
+  app bundle the files are in `Contents/Resources/guest/programs` and
+  `Contents/Resources/scripts`.
+- Guest files `multipass-desktop-*` are now `topwork-*`, including the installed paths
+  (`/usr/local/bin/topwork-agent`, `/run/topwork-agent`, `/etc/topwork/scale`). Virtual
+  machines created earlier keep the former names; the app does not depend on them.
+- The names `/usr/local/lib/topwork-apps` and `topwork-apps.service` are unchanged.
+- Earlier sections of this file use the former names.
+
+### Program support update from the app
+
+- The runner answers two new requests on vsock port 5003. `version` returns a SHA-256 over
+  the five files of `guest/programs` as installed. `update <size>` receives a tar archive
+  of the five files and runs the installer in a transient unit (`systemd-run --user`):
+  `sudo -n sh install-base.sh` for an installation in `/usr/local/lib`, `sh install.sh`
+  for an installation in the home directory. The answer is `busy` while a program is open.
+- `install-base.sh` builds the compositor only when the pinned commit or the patch differs
+  from `built-from`, copies the files, and restarts the service of logged-in users.
+- The app compares the version once after each start of a virtual machine
+  (`LinuxApps.updateProgramSupport`) and sends the update when it differs and no program
+  is open. The result is judged by the version that the restarted runner reports.
+- A runner from 0.4.1 or earlier does not know `version` and is left unchanged; Set Up
+  Programs replaces it.
+- Verified on `base26` and `base24`: a line was appended to the installed
+  `programs-notify.py`; after the next start the log shows "program support updated"
+  within 4 s, and the file is restored. On `base26`, `built-from` was also overwritten;
+  the compositor was built again (new file time) and Calculator opened afterwards.
+
+### Shutdown detection
+
+- Cause of the 90 second case, as recorded earlier: Ubuntu completes its shutdown, and the
+  virtual machine does not report the stop. The case was not reproduced.
+- Change: `guest/topwork-halting.py` is installed in `/usr/lib/systemd/system-shutdown`.
+  systemd runs it as the last step of a power-off, after file systems are unmounted or
+  read-only. It connects to vsock port 5000 and sends `halting`. The app then waits
+  `VMWindow.stopAfterHalting` (4 s) and stops the virtual machine if it still runs.
+- Verified on a new 26.04 virtual machine: "the guest is powering off" is logged in the
+  same second as the stop, 4 s after the request. The faulty case itself was not produced,
+  so the forced stop after the notice is untested.
+- The change applies to virtual machines created from now on (the file is part of the
+  seed), and to earlier ones after `guest/install-agent.sh`.
+
+### USB pass-through as an experimental option
+
+- New setting `usbPassthrough` in `config.json`, default off. The USB controller and the
+  USB menu exist only when it is on. The manager shows the toggle "USB pass-through
+  (experimental)" when the helper app carries the provisioning profile and macOS is 27.
+
+### Renderer faults
+
+- **Hang.** `CustomGPU` records when the device queue hands commands to the render thread.
+  A timer on a global queue reports a stall after 20 s (`CustomGPU.stallLimit`). The VM
+  process then writes the file `fault` in the instance directory, requests a shutdown of
+  Ubuntu through the agent and opens the manager. If the main queue does not respond
+  within 15 s, the process ends with status 70.
+- **Crash.** A process of a virtual machine that ends without removing `vm.pid` is
+  detected by the manager (`InstanceStore.takeStalePID`).
+- In both cases the manager shows a message with the path of `vm.log`. After a crash
+  Ubuntu was not shut down; a clean stop is not possible from a crashed process.
+- Not verified: no hang was produced. The crash message was not viewed on screen.
+
+### Keyboard
+
+- Verified in a program, which the earlier check with `wev` did not cover: a terminal
+  window running `cat > /tmp/k.txt`, keys sent through AppKit (`type`). With
+  `com.apple.keylayout.Spanish-ISO`: dead acute (key 39), `a`, `ñ` (key 41), dead acute,
+  `e`. With `com.apple.keylayout.LatinAmerican`: dead acute (key 33) and the same letters.
+  The file contains `áñé` twice (UTF-8 checked with `od`).
+- Not verified: typing on the physical keyboard, the layout change from the menu bar,
+  input methods that compose text.
+
+### Regression suite
+
+- Result on 2026-12-08: all nine checks passed on Ubuntu 24.04 and 26.04, shutdown in 4 s
+  on both.
+
+- `make test` runs `scripts/test.sh` for `resolute` and `noble`: create, boot, agent ping,
+  program list, program launch, shared folder in both directions, port forward, shutdown.
+  A passed run moves its virtual machine to the Trash; a failed run keeps it.

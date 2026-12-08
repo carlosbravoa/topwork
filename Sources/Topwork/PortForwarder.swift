@@ -14,7 +14,7 @@ import Virtualization
 /// `apply` runs on the main queue, which is also the VM's queue. Accepting and copying run
 /// on their own queue and threads.
 final class PortForwarder {
-    /// The vsock port the guest agent listens on (see guest/multipass-desktop-agent.py).
+    /// The vsock port the guest agent listens on (see guest/topwork-agent.py).
     static let guestPort: UInt32 = 5001
 
     private struct Listener {

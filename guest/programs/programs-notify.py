@@ -1,10 +1,10 @@
 #!/usr/bin/python3
-"""Spike: passes desktop notifications of Linux programs on to the Mac.
+"""Passes desktop notifications of Linux programs on to the Mac.
 
-Started by wdrun.py on a session bus. If nobody there answers to
+Started by programs-runner.py on a session bus. If nobody there answers to
 org.freedesktop.Notifications (a private bus, or no desktop session), this becomes the
 notification service. If a desktop already is (GNOME), this only listens to what is sent
-to it. Either way each notification goes as one JSON line to wdrun.py, through a socket
+to it. Either way each notification goes as one JSON line to programs-runner.py, through a socket
 in the runtime directory, and from there to the host.
 """
 import json

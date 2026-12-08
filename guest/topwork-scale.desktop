@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
 Name=Topwork display scale
-Exec=/usr/local/bin/multipass-desktop-scale
+Exec=/usr/local/bin/topwork-scale
 NoDisplay=true
 X-GNOME-Autostart-Phase=Applications

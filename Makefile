@@ -29,7 +29,7 @@ BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(she
 # The provisioning profile that grants the helper the USB entitlement (not in the repository).
 PROFILE  ?= $(HOME)/Library/Application Support/Topwork/Topwork_VM_Developer_ID.provisionprofile
 
-.PHONY: build open run dist notarize ip ssh clean
+.PHONY: build open run test dist notarize ip ssh clean
 
 VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
 
@@ -67,12 +67,10 @@ build: $(VIRGL)
 	cp Resources/AppIcon.icns $(HELPER)/Contents/Resources/AppIcon.icns 2>/dev/null || true
 	# The program that goes into each launcher app made for a Linux program.
 	cp .build/$(CONFIG)/TopworkLauncher $(APP)/Contents/Helpers/TopworkLauncher
-	# What gives a virtual machine its program support (Linux programs in Mac windows),
-	# laid out as in the source so that the scripts find each other.
-	mkdir -p $(APP)/Contents/Resources/programs/scripts $(APP)/Contents/Resources/programs/spike/apps
-	cp scripts/apps-setup.sh scripts/guest-ssh.sh scripts/guest-ip.sh $(APP)/Contents/Resources/programs/scripts/
-	cp spike/apps/install.sh spike/apps/install-base.sh spike/apps/wdrun.py spike/apps/wdnotify.py spike/apps/wdcomp-gpu.patch \
-		$(APP)/Contents/Resources/programs/spike/apps/
+	# Set Up Programs, for virtual machines created before program support was part of the
+	# base image. Laid out as in the source: the script finds guest/programs beside scripts.
+	mkdir -p $(APP)/Contents/Resources/scripts
+	cp scripts/programs-setup.sh scripts/guest-ssh.sh scripts/guest-ip.sh $(APP)/Contents/Resources/scripts/
 	# Vulkan for the guest: virglrenderer loads MoltenVK by name from here.
 	cp $(MOLTENVK) $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	chmod u+w $(APP)/Contents/Frameworks/libMoltenVK.dylib
@@ -99,6 +97,12 @@ open: build
 # Runs one instance directly, so its logs go to this terminal.
 run: build
 	$(BIN) $(INSTANCE)
+
+# Regression test without a person at the screen, on both Ubuntu releases. Each run
+# creates a virtual machine, checks it and moves it to the Trash. See scripts/test.sh.
+test: build
+	scripts/test.sh resolute
+	scripts/test.sh noble
 
 # A disk image to hand to someone else: open it and drag the app to Applications.
 dist: build

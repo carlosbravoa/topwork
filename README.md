@@ -104,7 +104,9 @@ acceleration and macOS 27.
 ### Setup
 
 Program support is part of the base image. A virtual machine created with this version of
-Topwork lists its programs after its first start, without further steps.
+Topwork lists its programs after its first start, without further steps. When Topwork is
+updated, the program support of such a virtual machine is compared with the files of the
+app at each start and replaced when it differs, unless a program is open.
 
 A virtual machine created with Topwork 0.4.1 or earlier receives program support through
 **Set Up Programs** in the manager, or through the command `Topwork --programs-setup <vm>`,
@@ -115,10 +117,11 @@ when the virtual machine was created, and Internet access. It takes a few minute
 
 A headless Wayland compositor is run in Ubuntu for each program: `wdcomp` from
 [Finestra](https://github.com/carlosbravoa/finestra), with the patch in
-`spike/apps/wdcomp-gpu.patch`. Each Linux window is displayed in an `NSWindow`. Window
+`guest/programs/wdcomp-gpu.patch`. Each Linux window is displayed in an `NSWindow`. Window
 contents are passed as virtio-gpu resource numbers and are displayed from the GPU without a
-copy, so OpenGL remains available to programs. A service in Ubuntu (`spike/apps/wdrun.py`)
-is used to list and start programs and to forward notifications.
+copy, so OpenGL remains available to programs. A service in Ubuntu
+(`guest/programs/programs-runner.py`) is used to list and start programs and to forward
+notifications.
 
 ## Port forwarding
 
@@ -210,6 +213,7 @@ into `vendor/`.
 ```sh
 make build      # build/Topwork.app, signed with a Developer ID if available, otherwise ad hoc
 make open       # build and open the manager
+make test       # regression test on Ubuntu 26.04 and 24.04 (creates and removes virtual machines)
 make dist       # build/Topwork.dmg
 make notarize   # disk image notarized by Apple (requires stored notarytool credentials)
 make ssh INSTANCE=<name>   # shell in a running virtual machine
@@ -223,7 +227,7 @@ make ssh INSTANCE=<name>   # shell in a running virtual machine
 | `Sources/TopworkLauncher/` | The launcher application used as the Dock icon of a Linux program |
 | `Sources/CVirgl/` | C layer between the virtio-gpu device, virglrenderer and OpenGL on macOS |
 | `guest/` | cloud-init template and the guest agent installed in Ubuntu |
-| `spike/apps/` | Program support installed in Ubuntu: service, notification forwarder, `wdcomp` patch |
+| `guest/programs/` | Program support installed in Ubuntu: service, notification forwarder, `wdcomp` patch |
 | `patches/` | Changes to virglrenderer required on macOS |
 | `scripts/` | Build and maintenance scripts |
 | `NOTES.md` | Engineering notes: measurements, findings and test records |
@@ -251,8 +255,8 @@ All tests were performed on one Mac.
   Finder and notifications were tested by script only.
 - Guest memory: on Ubuntu 26.04, 512 MB is reserved for kernel crash dumps, and the Ubuntu
   desktop session is started even when only programs are used.
-- Occasionally a virtual machine that has shut down is detected as stopped only after 90
-  seconds.
+- Virtual machines created with Topwork 0.4.1 or earlier: a virtual machine that has shut
+  down is occasionally detected as stopped only after 90 seconds.
 - GPU commands of the guest are executed inside the Topwork process. This is not a security
   boundary.
 
@@ -260,7 +264,8 @@ All tests were performed on one Mac.
 
 1. Each Linux program presented to macOS as a separate application.
 2. Drag and drop between Mac and Linux windows.
-3. USB pass-through (`VZUSBPassthroughDevice`): implemented, not yet tested with a device.
+3. USB pass-through (`VZUSBPassthroughDevice`): available as an experimental option of a
+   virtual machine; not yet tested with a device.
 4. Password keyring available to Linux programs while a desktop session is logged in.
 5. Guest memory optimization: crash-dump reservation removed, desktop session started only
    on request, compressed swap.

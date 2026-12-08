@@ -21,6 +21,7 @@ struct VMItem: Identifiable, Equatable {
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
             && a.instance.settings.portForwards == b.instance.settings.portForwards
             && a.instance.settings.microphone == b.instance.settings.microphone
+            && a.instance.settings.usbPassthrough == b.instance.settings.usbPassthrough
             && a.instance.settings.programsIdleMinutes == b.instance.settings.programsIdleMinutes
     }
 }
@@ -164,6 +165,17 @@ final class ManagerModel: ObservableObject {
             let shown = pid != nil
                 && FileManager.default.fileExists(atPath: items[index].instance.desktopShownURL.path)
             if items[index].desktopShown != shown { items[index].desktopShown = shown }
+            guard pid == nil, errorMessage == nil else { continue }
+            // What the process of the virtual machine left when it ended on a fault.
+            let instance = items[index].instance
+            if let fault = try? String(contentsOf: instance.faultURL, encoding: .utf8) {
+                try? FileManager.default.removeItem(at: instance.faultURL)
+                _ = InstanceStore.takeStalePID(instance.name)
+                errorMessage = fault + " Details are in \(instance.directory.path)/vm.log."
+            } else if InstanceStore.takeStalePID(instance.name) {
+                errorMessage = "The virtual machine “\(instance.name)” ended unexpectedly. Ubuntu was not shut down; "
+                    + "its file system is checked at the next start. Details are in \(instance.directory.path)/vm.log."
+            }
         }
         refreshForwardStatus()
     }
@@ -522,6 +534,14 @@ private struct VMDetail: View {
                     "A program in Ubuntu that listens on the Ubuntu port is reachable on this Mac at localhost and the Mac port, for example http://localhost:3000. Changes apply at once."
                 )
                 .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if USBSupport.isAvailableInThisBuild {
+                Section("USB") {
+                    Toggle("USB pass-through (experimental)", isOn: binding(\.usbPassthrough))
+                    Text("Adds a USB menu to the virtual machine, used to hand a USB device of the Mac to Ubuntu. This function has not been tested with a device. Changes apply the next time the virtual machine starts.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
 
             Section("Sound") {

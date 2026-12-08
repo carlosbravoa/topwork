@@ -10,7 +10,7 @@ import Virtualization
 ///
 /// Everything here runs on the main queue, which is also the VM's queue.
 final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
-    /// The vsock port the guest agent connects to (see guest/multipass-desktop-agent.py).
+    /// The vsock port the guest agent connects to (see guest/topwork-agent.py).
     static let port: UInt32 = 5000
 
     private let listener = VZVirtioSocketListener()
@@ -20,6 +20,9 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
     private var pingSentAt: Date?
 
     var isConnected: Bool { connection != nil }
+
+    /// Called when the guest reports the last step of its power-off (guest/topwork-halting.py).
+    var onHalting: (() -> Void)?
 
     /// Starts listening on the VM's socket device. Returns false if the VM has none.
     @discardableResult
@@ -75,6 +78,8 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
         source.resume()
         readSource = source
 
+        // The power-off notice also arrives as a connection. It is answered by nothing,
+        // and by then no agent is left to answer a ping.
         ping()
         sendTime()
         return true
@@ -118,6 +123,9 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
             let elapsed = pingSentAt.map { String(format: " (%.1f ms)", Date().timeIntervalSince($0) * 1000) }
             log("Guest channel: received pong\(elapsed ?? "")")
             pingSentAt = nil
+        case "halting":
+            log("Guest channel: the guest is powering off")
+            onHalting?()
         case _ where line.hasPrefix("time ") || line.hasPrefix("poweroff "):
             log("Guest channel: received \(line)")
         default:

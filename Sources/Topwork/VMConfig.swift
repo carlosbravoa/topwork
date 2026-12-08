@@ -61,7 +61,7 @@ enum VMConfig {
         config.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
 
         // A USB controller for devices of the Mac that are attached while the machine runs.
-        if #available(macOS 27.0, *), USBPassthrough.isEntitled {
+        if #available(macOS 27.0, *), settings.usbPassthrough, USBPassthrough.isEntitled {
             config.usbControllers = [VZXHCIControllerConfiguration()]
         }
 

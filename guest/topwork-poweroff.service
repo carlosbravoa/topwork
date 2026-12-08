@@ -7,6 +7,6 @@ Type=oneshot
 # being installed). `poweroff-now` goes ahead anyway: the host sends it when the first
 # request did not work, and its next step would be to cut the power.
 # The request file is removed first, or the path unit would start this again and again.
-ExecStart=/bin/sh -c 'cd /run/multipass-desktop-agent || exit 1; \
+ExecStart=/bin/sh -c 'cd /run/topwork-agent || exit 1; \
     if [ -e poweroff-now ]; then rm -f poweroff poweroff-now; exec systemctl poweroff --check-inhibitors=no; fi; \
     rm -f poweroff; exec systemctl poweroff'

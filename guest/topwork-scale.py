@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Keeps the GNOME display scale at the value in /etc/multipass-desktop/scale.
+"""Keeps the GNOME display scale at the value in /etc/topwork/scale.
 
 The host resizes the virtual display whenever its window changes size. The display reports no
 physical size, so Mutter cannot detect a Retina panel and falls back to 100% on every change.
@@ -11,7 +11,7 @@ claims a bus name and leaves if another copy already has it.
 """
 from gi.repository import Gio, GLib
 
-SCALE_FILE = "/etc/multipass-desktop/scale"
+SCALE_FILE = "/etc/topwork/scale"
 NAME = "org.gnome.Mutter.DisplayConfig"
 PATH = "/org/gnome/Mutter/DisplayConfig"
 TEMPORARY = 1
@@ -55,7 +55,7 @@ def safely_apply(proxy):
     try:
         apply_scale(proxy)
     except GLib.Error as error:
-        print(f"multipass-desktop-scale: {error.message}", flush=True)
+        print(f"topwork-scale: {error.message}", flush=True)
     return GLib.SOURCE_REMOVE
 
 

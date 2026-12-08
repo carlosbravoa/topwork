@@ -30,52 +30,57 @@ packages:
   - linux-image-generic
 
 write_files:
-  # Keeps the GNOME scale in step with the host display. See multipass-desktop-scale.py.
-  - path: /usr/local/bin/multipass-desktop-scale
+  # Keeps the GNOME scale in step with the host display. See topwork-scale.py.
+  - path: /usr/local/bin/topwork-scale
     permissions: "0755"
     encoding: b64
     content: @@SCALE_HELPER_B64@@
-  - path: /etc/xdg/autostart/multipass-desktop-scale.desktop
+  - path: /etc/xdg/autostart/topwork-scale.desktop
     encoding: b64
     content: @@SCALE_AUTOSTART_B64@@
   # The login screen has its own autostart directory.
-  - path: /usr/share/gdm/greeter/autostart/multipass-desktop-scale.desktop
+  - path: /usr/share/gdm/greeter/autostart/topwork-scale.desktop
     encoding: b64
     content: @@SCALE_AUTOSTART_B64@@
   # Ubuntu 26.04 starts the helper from this user unit instead; see the unit file.
-  - path: /etc/systemd/user/multipass-desktop-scale.service
+  - path: /etc/systemd/user/topwork-scale.service
     encoding: b64
     content: @@SCALE_UNIT_B64@@
   # Makes the microphone visible to PipeWire. See the files for why. WirePlumber 0.4
   # (Ubuntu 24.04) reads the .lua file, 0.5 (Ubuntu 26.04) the .conf file.
-  - path: /etc/wireplumber/wireplumber.conf.d/51-multipass-desktop-audio.conf
+  - path: /etc/wireplumber/wireplumber.conf.d/51-topwork-audio.conf
     encoding: b64
     content: @@AUDIO_CONF_B64@@
-  - path: /etc/wireplumber/main.lua.d/51-multipass-desktop-audio.lua
+  - path: /etc/wireplumber/main.lua.d/51-topwork-audio.lua
     encoding: b64
     content: @@AUDIO_RULE_B64@@
   # Guest agent: the host's channel into Ubuntu, over vsock.
-  - path: /usr/local/bin/multipass-desktop-agent
+  - path: /usr/local/bin/topwork-agent
     permissions: "0755"
     encoding: b64
     content: @@AGENT_B64@@
-  - path: /etc/systemd/system/multipass-desktop-agent.service
+  - path: /etc/systemd/system/topwork-agent.service
     encoding: b64
     content: @@AGENT_UNIT_B64@@
-  - path: /usr/local/bin/multipass-desktop-session-agent
+  - path: /usr/local/bin/topwork-session-agent
     permissions: "0755"
     encoding: b64
     content: @@SESSION_AGENT_B64@@
-  - path: /etc/systemd/user/multipass-desktop-session-agent.service
+  - path: /etc/systemd/user/topwork-session-agent.service
     encoding: b64
     content: @@SESSION_AGENT_UNIT_B64@@
-  - path: /etc/systemd/system/multipass-desktop-poweroff.path
+  - path: /etc/systemd/system/topwork-poweroff.path
     encoding: b64
     content: @@POWEROFF_PATH_B64@@
-  - path: /etc/systemd/system/multipass-desktop-poweroff.service
+  - path: /etc/systemd/system/topwork-poweroff.service
     encoding: b64
     content: @@POWEROFF_UNIT_B64@@
-  - path: /etc/multipass-desktop/scale
+  # Reports the last step of a power-off to the host. See the file.
+  - path: /usr/lib/systemd/system-shutdown/topwork-halting
+    permissions: "0755"
+    encoding: b64
+    content: @@HALTING_B64@@
+  - path: /etc/topwork/scale
     content: "@@DISPLAY_SCALE@@\n"
 
 runcmd:
@@ -90,7 +95,7 @@ runcmd:
   # first card is still there because the host needs it for input, and must stay unused.
   - |
     if [ "@@GPU_ACCELERATION@@" = "1" ]; then
-      echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT video=Virtual-1:d"' > /etc/default/grub.d/99-multipass-desktop-gpu.cfg
+      echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT video=Virtual-1:d"' > /etc/default/grub.d/99-topwork-gpu.cfg
       update-grub
     fi
   # Vulkan needs a kernel that tells Mesa about the host's 16 KB pages: Linux 7.2 or later.
@@ -107,10 +112,10 @@ runcmd:
   - apt-get remove -y gnome-initial-setup || true
   - systemctl set-default graphical.target
   - systemctl daemon-reload
-  - systemctl --global enable multipass-desktop-scale.service
-  - systemctl --global enable multipass-desktop-session-agent.service
-  - systemctl enable --now multipass-desktop-poweroff.path
-  - systemctl enable --now multipass-desktop-agent.service
+  - systemctl --global enable topwork-scale.service
+  - systemctl --global enable topwork-session-agent.service
+  - systemctl enable --now topwork-poweroff.path
+  - systemctl enable --now topwork-agent.service
   # Program support (in the base image) is a service of the user. Lingering starts it at
   # boot, whether or not anybody logs in.
   - loginctl enable-linger ubuntu

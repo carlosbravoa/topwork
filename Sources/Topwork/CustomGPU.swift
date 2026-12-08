@@ -38,6 +38,43 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     /// Until then the picture worth showing is on the framework's display: the firmware, and
     /// on the first boot the text console of the install.
     var onGuestActive: (() -> Void)?
+
+    /// Called once, on a background queue, when the renderer has not come back from the
+    /// guest's commands for `Self.stallLimit` seconds (a hang inside OpenGL on the Mac).
+    var onStall: (() -> Void)?
+    static let stallLimit: TimeInterval = 20
+    private let stallLock = NSLock()
+    private var renderingSince: Date?
+    private var stallReported = false
+    private var stallTimer: DispatchSourceTimer?
+
+    private func noteRendering(_ since: Date?) {
+        stallLock.lock()
+        renderingSince = since
+        stallLock.unlock()
+    }
+
+    /// Started with the first commands. Runs apart from the device's queue and the main
+    /// queue, which may both be waiting for the renderer.
+    private func watchForStalls() {
+        guard stallTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.stallLock.lock()
+            let since = self.renderingSince
+            let report = !self.stallReported && since.map { Date().timeIntervalSince($0) > Self.stallLimit } == true
+            if report { self.stallReported = true }
+            self.stallLock.unlock()
+            if report {
+                log("Custom GPU: the renderer has not answered for \(Int(Self.stallLimit)) s")
+                self.onStall?()
+            }
+        }
+        timer.resume()
+        stallTimer = timer
+    }
     private var driverIsLinux = false
     private var guestActiveReported = false
 
@@ -78,7 +115,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     private var capsetCount: UInt32 { vulkan && vg_has_vulkan() ? 3 : 2 }
     private var pollTimer: DispatchSourceTimer?
 
-    /// Vulkan spike: offer what the guest's Venus driver looks for. See NOTES.md.
+    /// Vulkan (experimental): offer what the guest's Venus driver looks for. See NOTES.md.
     private let vulkan: Bool
     /// Size of the region where host memory is mapped into the guest (shared memory ID 1).
     static let hostVisibleRegionSize: UInt64 = 8 << 30
@@ -228,12 +265,15 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         _ device: VZCustomVirtioDevice, didReceiveNotificationFor queue: VZVirtioQueue
     ) {
         if let renderThread {
+            watchForStalls()
+            noteRendering(Date())
             renderThread.sync {
                 while let element = queue.nextElement() {
                     self.handleAccelerated(element, device: device)
                 }
                 self.completeFences()
             }
+            noteRendering(nil)
             // Apple's shared memory calls must be made on this queue, not the render thread.
             let work = deviceQueueWork
             deviceQueueWork = []
@@ -821,7 +861,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    /// Spike (`--apps`): the picture in a guest resource, for a Linux window shown outside the
+    /// Linux programs as Mac windows: the picture in a guest resource, for a Linux window shown outside the
     /// desktop. The completion runs on the device queue.
     func readResource(_ id: UInt32, alpha: Bool, completion: @escaping (CGImage?) -> Void) {
         queue.async {
@@ -845,7 +885,7 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         }
     }
 
-    /// Spike (`--apps`): copies a rectangle of a guest resource into an IOSurface without
+    /// Linux programs as Mac windows: copies a rectangle of a guest resource into an IOSurface without
     /// leaving the GPU. The completion runs on the device queue.
     func copyResource(
         _ id: UInt32, crop: CGRect, into surface: IOSurface, completion: @escaping (Bool) -> Void

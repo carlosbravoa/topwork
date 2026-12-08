@@ -1,16 +1,17 @@
 #!/usr/bin/python3
-"""Spike: starts Linux programs for the Mac, each under its own headless compositor.
+"""Starts Linux programs for the Mac, each under its own headless compositor.
 
 Runs as the logged-in user. The host connects over virtio-vsock (port 5003) and sends
 one line, `run <scale> <command>` or `rungpu <scale> <command>`. `list` answers with the
 installed programs (name, command, icon, MIME types, tab-separated), `icon <name>` with a
 PNG, `put <size> <name>` takes a file into ~/Topwork, and `events` stays open for
-notifications (see wdnotify.py). This starts Finestra's compositor, wdcomp, with that
+notifications (see programs-notify.py). This starts Finestra's compositor, wdcomp, with that
 connection as its frame channel (fd 3) and the command as its client. From then on the
 host and wdcomp talk directly: frames one way, input the other.
 """
 import json
 import os
+import hashlib
 import shlex
 import shutil
 import socket
@@ -285,8 +286,71 @@ def take_file(connection, request):
     return path
 
 
+# The files of program support, as the app carries them in guest/programs.
+SUPPORT_FILES = ("install-base.sh", "install.sh", "programs-notify.py", "programs-runner.py", "wdcomp-gpu.patch")
+running_programs = 0
+running_lock = threading.Lock()
+
+
+def support_version():
+    """A hash over the installed files. The app compares it with the hash over its own."""
+    digest = hashlib.sha256()
+    for name in SUPPORT_FILES:
+        try:
+            with open(os.path.join(HERE, name), "rb") as file:
+                digest.update(file.read())
+        except OSError:
+            pass
+    return digest.hexdigest()
+
+
+def update_support(connection, request):
+    """`update <size>` and then a tar archive of the app's guest/programs: installs it.
+
+    Answers `ok`, `busy` (a program is open; the app asks again at the next start) or
+    `error <reason>`. The installer restarts this service, so the answer is sent first
+    when nothing has to be built.
+    """
+    import tarfile
+    import tempfile
+    with running_lock:
+        if running_programs:
+            return "busy"
+    try:
+        left = int(request.split(" ", 1)[1])
+    except (IndexError, ValueError):
+        return "error request"
+    folder = tempfile.mkdtemp(prefix="topwork-update-")
+    archive = os.path.join(folder, "files.tar")
+    with open(archive, "wb") as file:
+        while left > 0:
+            data = connection.recv(min(left, 1 << 20))
+            if not data:
+                return "error incomplete"
+            file.write(data)
+            left -= len(data)
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            if member.isfile() and member.name in SUPPORT_FILES:
+                with tar.extractfile(member) as source, open(os.path.join(folder, member.name), "wb") as target:
+                    target.write(source.read())
+    # Installed for all users (base image): as root, which the user of a Topwork virtual
+    # machine may become without a password. Installed in the home: as the user.
+    if HERE.startswith("/usr/"):
+        command = ["sudo", "-n", "sh", os.path.join(folder, "install-base.sh")]
+    else:
+        command = ["sh", os.path.join(folder, "install.sh")]
+    # Its own session: the installer restarts this service and must outlive it.
+    result = subprocess.run(
+        ["systemd-run", "--user", "--collect", "--wait", "--quiet", *command],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.returncode != 0:
+        return "error " + " ".join(result.stdout.split()[-30:])
+    return "ok"
+
+
 def pass_events():
-    """Takes lines from wdnotify.py and writes them to every host connection that listens."""
+    """Takes lines from programs-notify.py and writes them to every host connection that listens."""
     try:
         os.unlink(EVENTS)
     except OSError:
@@ -369,6 +433,12 @@ def serve(connection, number):
         if request.startswith("put "):
             connection.sendall(take_file(connection, request).encode())
             return
+        if request == "version":
+            connection.sendall(support_version().encode())
+            return
+        if request.startswith("update "):
+            connection.sendall(update_support(connection, request).encode())
+            return
         if request == "events":
             # Kept open: notifications are written to it until the host goes away.
             with listeners_lock:
@@ -428,15 +498,22 @@ def serve(connection, number):
                 environment["DBUS_SESSION_BUS_ADDRESS"] = address
                 # That bus has no notification service; this one passes them to the Mac.
                 helpers.append(subprocess.Popen(
-                    [sys.executable, os.path.join(HERE, "wdnotify.py")], env=environment))
+                    [sys.executable, os.path.join(HERE, "programs-notify.py")], env=environment))
         command = [
             WDCOMP, "--ipc", *gpu, "--scale", words[1], "--socket", socket_name, "--", "sh", "-c", words[2],
         ]
         print(f"starting: {words[2]}", flush=True)
         # fd 3 survives the exec because dup2 clears close-on-exec on the copy.
-        process = subprocess.Popen(
-            command, preexec_fn=channel_to_fd3, pass_fds=(3,), close_fds=True, env=environment)
-        process.wait()
+        global running_programs
+        with running_lock:
+            running_programs += 1
+        try:
+            process = subprocess.Popen(
+                command, preexec_fn=channel_to_fd3, pass_fds=(3,), close_fds=True, env=environment)
+            process.wait()
+        finally:
+            with running_lock:
+                running_programs -= 1
         print(f"ended ({process.returncode}): {words[2]}", flush=True)
         for helper in reversed(helpers):
             helper.terminate()
@@ -454,7 +531,7 @@ def main():
     # Notifications on the user's own bus (snaps use it, and a desktop session if there is one).
     if os.path.exists(os.path.join(RUNTIME, "bus")):
         environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUNTIME}/bus")
-        subprocess.Popen([sys.executable, os.path.join(HERE, "wdnotify.py")], env=environment)
+        subprocess.Popen([sys.executable, os.path.join(HERE, "programs-notify.py")], env=environment)
     number = 0
     while True:
         connection, peer = listener.accept()

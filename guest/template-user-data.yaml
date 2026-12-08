@@ -10,14 +10,17 @@ users: []
 package_update: true
 
 write_files:
-  # Program support: Linux programs as Mac windows. See spike/apps/install-base.sh.
+  # Program support: Linux programs as Mac windows. See guest/programs/install-base.sh.
   - path: /usr/local/lib/topwork-apps/install-base.sh
     encoding: b64
     content: @@PROGRAMS_INSTALL_B64@@
-  - path: /usr/local/lib/topwork-apps/wdrun.py
+  - path: /usr/local/lib/topwork-apps/install.sh
+    encoding: b64
+    content: @@PROGRAMS_INSTALL_USER_B64@@
+  - path: /usr/local/lib/topwork-apps/programs-runner.py
     encoding: b64
     content: @@PROGRAMS_RUNNER_B64@@
-  - path: /usr/local/lib/topwork-apps/wdnotify.py
+  - path: /usr/local/lib/topwork-apps/programs-notify.py
     encoding: b64
     content: @@PROGRAMS_NOTIFY_B64@@
   - path: /usr/local/lib/topwork-apps/wdcomp-gpu.patch

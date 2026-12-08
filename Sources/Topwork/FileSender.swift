@@ -2,7 +2,7 @@ import Foundation
 import Virtualization
 
 /// Sends files of the Mac to the guest's session agent, which puts them in the user's
-/// Downloads folder (see guest/multipass-desktop-session-agent.py). Used for files dropped
+/// Downloads folder (see guest/topwork-session-agent.py). Used for files dropped
 /// on the VM window, and for `--send`.
 final class FileSender {
     /// The vsock port the session agent listens on.

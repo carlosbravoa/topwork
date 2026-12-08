@@ -6,10 +6,10 @@ import CoreVideo
 import IOSurface
 import Virtualization
 
-/// Spike, not a feature yet: a Linux program shown in Mac windows, with no Linux desktop.
+/// A Linux program shown in Mac windows, with no Linux desktop.
 ///
 /// The guest runs Finestra's headless compositor, wdcomp, with the program as its only
-/// client (see spike/apps/wdrun.py). wdcomp's frame channel is a vsock connection to this
+/// client (see guest/programs/programs-runner.py). wdcomp's frame channel is a vsock connection to this
 /// class: windows, titles and damaged rectangles of pixels come up, and pointer, keyboard,
 /// size and focus go down. Each Linux window becomes an NSWindow. The message layouts are
 /// those of Finestra's compositor/src/ipc.h: a 4-byte big-endian length, a type byte, and
@@ -1150,7 +1150,7 @@ extension Data {
     }
 }
 
-/// Spike: takes requests from `--apps`, in another process, through a file in the instance
+/// Takes requests from `--apps`, in another process, through a file in the instance
 /// directory, one per line: `run <scale> <command>`, `dump`, or a line for
 /// `LinuxAppSession.script`.
 final class LinuxApps {
@@ -1288,6 +1288,38 @@ final class LinuxApps {
             }
         }
         attempt()
+    }
+
+    /// Compares the program support installed in the guest with the files of this app and
+    /// replaces it when they differ. Called once, when the virtual machine has started. A
+    /// runner from before this request existed answers nothing and is left as it is.
+    func updateProgramSupport(patience: TimeInterval) {
+        guard let wanted = ProgramSupport.version else { return }
+        ask("version", patience: patience) { [weak self] answer in
+            guard let self, let answer, let installed = String(data: answer, encoding: .utf8),
+                installed.count == 64, installed != wanted
+            else { return }
+            guard !self.hasPrograms, let archive = ProgramSupport.archive() else { return }
+            log("Apps: program support in the guest differs from this app's, updating")
+            self.ask("update \(archive.count)", body: archive) { [weak self] answer in
+                let text = answer.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                if text == "busy" || text.hasPrefix("error") {
+                    log("Apps: program support not updated (\(text))")
+                    return
+                }
+                // The installer restarts the runner, which may cut the answer short. What
+                // counts is the version the new runner reports.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    self?.ask("version", patience: 60) { answer in
+                        let now = answer.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                        log(now == wanted
+                            ? "Apps: program support updated"
+                            : "Apps: program support not updated (the guest reports another version)")
+                        self?.refreshPrograms(patience: 30)
+                    }
+                }
+            }
+        }
     }
 
     /// Fetches the list of programs and their icons from the guest into the cache.

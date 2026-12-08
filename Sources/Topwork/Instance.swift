@@ -64,6 +64,9 @@ struct InstanceSettings: Codable {
     /// permission when the VM starts; left to itself, macOS would ask the first time Ubuntu
     /// opens the device, which can be at any moment, even while it shuts down.
     var microphone = true
+    /// Experimental: a USB controller, and a USB menu to hand devices of the Mac to Ubuntu.
+    /// Needs macOS 27 and a build with the USB entitlement.
+    var usbPassthrough = false
     /// Minutes after the last Linux program's window closed until a machine that was
     /// started for its programs shuts down. 0: it keeps running.
     var programsIdleMinutes = 0
@@ -109,6 +112,7 @@ struct InstanceSettings: Codable {
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
         microphone = try c.decodeIfPresent(Bool.self, forKey: .microphone) ?? microphone
+        usbPassthrough = try c.decodeIfPresent(Bool.self, forKey: .usbPassthrough) ?? usbPassthrough
         programsIdleMinutes =
             try c.decodeIfPresent(Int.self, forKey: .programsIdleMinutes) ?? programsIdleMinutes
         gpuAcceleration =
@@ -145,6 +149,9 @@ struct Instance {
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
     /// There while the running machine shows its desktop's window; the manager reads it.
     var desktopShownURL: URL { directory.appendingPathComponent("desktop-shown") }
+    /// Written by the process of the virtual machine when it stops on a fault; the manager
+    /// shows the text and removes the file.
+    var faultURL: URL { directory.appendingPathComponent("fault") }
     /// Present when the user chose the password: its SHA-512 crypt hash, and no `guest-password`.
     var passwordHashURL: URL { directory.appendingPathComponent("guest-password-hash") }
     var hasChosenPassword: Bool { FileManager.default.fileExists(atPath: passwordHashURL.path) }
@@ -249,6 +256,15 @@ enum InstanceStore {
         instance.settings.macAddress = VZMACAddress.randomLocallyAdministered().string
         try instance.save()
         return instance
+    }
+
+    /// Left by the process of a virtual machine that ended without removing its `vm.pid`
+    /// (a crash). Answers true once and removes the file.
+    static func takeStalePID(_ name: String) -> Bool {
+        let url = pidURL(name)
+        guard FileManager.default.fileExists(atPath: url.path), runningPID(name) == nil else { return false }
+        try? FileManager.default.removeItem(at: url)
+        return true
     }
 
     static func pidURL(_ name: String) -> URL {

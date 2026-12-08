@@ -92,6 +92,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             accelerated: instance.settings.customGPUIsAccelerated,
                             vulkan: instance.settings.offersVulkan)
                         customDevices.append(gpu.makeConfiguration())
+                        let faultURL = instance.faultURL
+                        gpu.onStall = { [weak self] in
+                            // Off the main queue, which may be waiting for the renderer too.
+                            let text = "Graphics of “\(instance.name)” stopped responding. "
+                            try? (text + "Ubuntu was shut down.").write(
+                                to: faultURL, atomically: true, encoding: .utf8)
+                            var answered = false
+                            DispatchQueue.main.async {
+                                answered = true
+                                log("Shutting the guest down after the graphics fault")
+                                self?.vmWindow.requestShutdown()
+                                self?.openManager(nil)
+                            }
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+                                guard !answered else { return }
+                                // Nothing in this process can stop the machine in an
+                                // orderly way any more. Ending it is what is left.
+                                try? (text + "The virtual machine was ended; Ubuntu was not shut down, "
+                                    + "and its file system is checked at the next start.").write(
+                                    to: faultURL, atomically: true, encoding: .utf8)
+                                log("The main queue does not answer either, ending the process")
+                                exit(70)
+                            }
+                        }
                         // `kill -USR1 <pid>` saves the current frame in the instance directory.
                         let frameURL = instance.directory.appendingPathComponent("frame.png")
                         signal(SIGUSR1, SIG_IGN)
@@ -156,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     apps.watchRequests()
                     // Keeps the manager's list of this machine's programs current.
                     apps.refreshPrograms(patience: 180)
+                    apps.updateProgramSupport(patience: 180)
                     apps.showsNotifications = { [weak self] in self?.vmWindow.isOnScreen != true }
                     apps.listenForEvents()
                     self.watchIdle(apps)
@@ -340,7 +365,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             withTitle: "All Virtual Machines…", action: #selector(openManager(_:)), keyEquivalent: "")
         main.addItem(submenu: machine, title: "Virtual Machine")
 
-        if #available(macOS 27.0, *), USBPassthrough.isEntitled {
+        if #available(macOS 27.0, *), USBPassthrough.isEntitled,
+            (try? Instance.load(name: instanceName))?.settings.usbPassthrough == true
+        {
             // Filled when opened: the USB devices of the Mac, ticked when attached to Ubuntu.
             let usb = NSMenu(title: "USB")
             usb.delegate = usbMenuDelegate
@@ -607,7 +634,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
     }
 }
 
-// Spike: `--apps <name> run|rungpu <scale> <command>` shows a Linux program of a running virtual
+// `--apps <name> run|rungpu <scale> <command>` shows a Linux program of a running virtual
 // machine in Mac windows. `dump`, `click`, `key`, `resize` and `close` are for tests.
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     do {
@@ -658,7 +685,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
                 }
                 usleep(100_000)
             }
-            log("No answer. Is the virtual machine running, with wdrun.py started in it?")
+            log("No answer. Is the virtual machine running, with programs-runner.py started in it?")
             exit(1)
         }
         exit(0)

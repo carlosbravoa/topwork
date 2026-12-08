@@ -38,7 +38,7 @@ int vg_ctx_create(uint32_t ctx, uint32_t name_length, const char *name);
 /// `capset_id` picks the kind of context (0: virgl) when the guest uses context types.
 int vg_ctx_create_with_capset(uint32_t ctx, uint32_t capset_id, uint32_t name_length, const char *name);
 void vg_ctx_destroy(uint32_t ctx);
-/// Blob resources (Vulkan spike). The iovec array is copied, as in vg_attach.
+/// Blob resources (Vulkan, experimental). The iovec array is copied, as in vg_attach.
 int vg_resource_create_blob(
     uint32_t handle, uint32_t ctx, uint32_t blob_mem, uint32_t blob_flags, uint64_t blob_id,
     uint64_t size, const struct iovec *iov, uint32_t count);

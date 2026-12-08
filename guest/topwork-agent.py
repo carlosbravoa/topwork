@@ -25,7 +25,7 @@ import time
 PORT = 5000  # GuestChannel.port in the host app
 FORWARD_PORT = 5001  # PortForwarder.guestPort in the host app
 RETRY_SECONDS = 2
-POWEROFF_REQUEST = "/run/multipass-desktop-agent/poweroff"
+POWEROFF_REQUEST = "/run/topwork-agent/poweroff"
 
 
 def log(message):
@@ -65,7 +65,7 @@ def set_time(text):
 
 
 def power_off(now):
-    """Asks systemd for a shutdown through multipass-desktop-poweroff.path."""
+    """Asks systemd for a shutdown through topwork-poweroff.path."""
     try:
         with open(POWEROFF_REQUEST + ("-now" if now else ""), "w"):
             pass

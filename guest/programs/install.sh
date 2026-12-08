@@ -1,10 +1,11 @@
 #!/bin/sh
-# Spike: prepares an Ubuntu guest for `Topwork --apps`. Run inside the guest, from the
-# folder that holds wdrun.py and wdcomp-gpu.patch. Safe to run again: it rebuilds only
+# Installs program support (Linux programs in Mac windows) for one user of a running
+# virtual machine that has none from its base image. Run inside the guest, from the
+# folder that holds programs-runner.py and wdcomp-gpu.patch. Safe to run again: it rebuilds only
 # when the patch changed and restarts the runner.
 #
-# It builds Finestra's headless compositor (wdcomp) with this spike's patch, lets the user
-# draw on the GPU without a desktop session, and installs wdrun.py as a service of the
+# It builds Finestra's headless compositor (wdcomp) with the patch, lets the user
+# draw on the GPU without a desktop session, and installs programs-runner.py as a service of the
 # user that starts at boot. Its output is in `journalctl --user -u topwork-apps`.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -40,8 +41,11 @@ if ! id -nG | tr ' ' '\n' | grep -qx render; then
     sudo usermod -aG render "$USER"
 fi
 
-cp "$here/wdrun.py" "$here/wdnotify.py" "$home/"
-for pid in $(pgrep -u "$USER" -f 'wdrun[.]py' || true); do kill "$pid" 2>/dev/null || true; done
+for file in install-base.sh install.sh programs-runner.py programs-notify.py wdcomp-gpu.patch; do
+    if [ "$here" != "$home" ] && [ -e "$here/$file" ]; then cp "$here/$file" "$home/$file"; fi
+done
+rm -f "$home/wdrun.py" "$home/wdnotify.py"
+for pid in $(pgrep -u "$USER" -f 'programs-runner[.]py|wdrun[.]py' || true); do kill "$pid" 2>/dev/null || true; done
 pkill -u "$USER" -x wdcomp 2>/dev/null || true
 
 # The runner as a service of the user, started at boot whether or not anybody logs in
@@ -49,11 +53,11 @@ pkill -u "$USER" -x wdcomp 2>/dev/null || true
 mkdir -p "$HOME/.config/systemd/user"
 cat > "$HOME/.config/systemd/user/topwork-apps.service" <<UNIT
 [Unit]
-Description=Topwork: starts Linux programs for the Mac (spike)
+Description=Topwork: starts Linux programs for the Mac
 
 [Service]
 Environment=WDCOMP=$home/finestra/compositor/build/wdcomp
-ExecStart=/usr/bin/sg render -c "/usr/bin/python3 $home/wdrun.py"
+ExecStart=/usr/bin/sg render -c "/usr/bin/python3 $home/programs-runner.py"
 Restart=on-failure
 
 [Install]

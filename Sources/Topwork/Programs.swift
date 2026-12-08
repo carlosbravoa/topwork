@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -261,9 +262,55 @@ enum ProgramStore {
 /// programs for the Mac. It runs the app's own setup script, which reaches Ubuntu over SSH
 /// with the key the machine was created with, builds the compositor there and starts the
 /// service. A few minutes the first time; safe to run again.
+/// The files of program support that the app carries (guest/programs), and what is needed
+/// to compare them with those installed in a virtual machine.
+enum ProgramSupport {
+    /// In the order of the runner's SUPPORT_FILES (guest/programs/programs-runner.py).
+    static let files = [
+        "install-base.sh", "install.sh", "programs-notify.py", "programs-runner.py", "wdcomp-gpu.patch",
+    ]
+
+    static var directory: URL? {
+        // The VM helper app is nested in the main app, which holds the guest files.
+        let candidates = [
+            Bundle.main.resourceURL,
+            Bundle.main.bundleURL.appendingPathComponent("../../Resources").standardizedFileURL,
+        ]
+        return candidates.compactMap { $0?.appendingPathComponent("guest/programs") }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent(files[3]).path) }
+    }
+
+    /// The hash the runner answers to `version` when it has the same files.
+    static var version: String? {
+        guard let directory else { return nil }
+        var hasher = SHA256()
+        for file in files {
+            guard let data = try? Data(contentsOf: directory.appendingPathComponent(file)) else { return nil }
+            hasher.update(data: data)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The files as a tar archive, for the runner's `update` request.
+    static func archive() -> Data? {
+        guard let directory else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+        process.arguments = ["-C", directory.path, "--no-xattrs", "-cf", "-"] + files
+        process.environment = ["COPYFILE_DISABLE": "1"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 && !data.isEmpty ? data : nil
+    }
+}
+
 enum ProgramSetup {
     static var script: URL? {
-        let url = Bundle.main.resourceURL?.appendingPathComponent("programs/scripts/apps-setup.sh")
+        let url = Bundle.main.resourceURL?.appendingPathComponent("scripts/programs-setup.sh")
         return url.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 

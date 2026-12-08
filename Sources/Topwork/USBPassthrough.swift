@@ -191,3 +191,16 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         return String(format: "USB device %04x:%04x", vendorID, productID)
     }
 }
+
+/// What the manager, which is another process than the virtual machine, can know about
+/// USB pass-through.
+enum USBSupport {
+    /// The helper app that runs virtual machines carries the provisioning profile with the
+    /// USB entitlement, and macOS is recent enough.
+    static var isAvailableInThisBuild: Bool {
+        guard #available(macOS 27.0, *) else { return false }
+        let profile = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/TopworkVM.app/Contents/embedded.provisionprofile")
+        return FileManager.default.fileExists(atPath: profile.path)
+    }
+}

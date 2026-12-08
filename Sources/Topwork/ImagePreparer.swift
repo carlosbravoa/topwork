@@ -141,8 +141,10 @@ struct ImagePreparer {
         let userData = try guestResource("template-user-data.yaml")
             .replacingOccurrences(
                 of: "@@PROGRAMS_INSTALL_B64@@", with: try programsBase64("install-base.sh"))
-            .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("wdrun.py"))
-            .replacingOccurrences(of: "@@PROGRAMS_NOTIFY_B64@@", with: try programsBase64("wdnotify.py"))
+            .replacingOccurrences(
+                of: "@@PROGRAMS_INSTALL_USER_B64@@", with: try programsBase64("install.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("programs-runner.py"))
+            .replacingOccurrences(of: "@@PROGRAMS_NOTIFY_B64@@", with: try programsBase64("programs-notify.py"))
             .replacingOccurrences(
                 of: "@@PROGRAMS_PATCH_B64@@", with: try programsBase64("wdcomp-gpu.patch"))
         try makeSeedISO(
@@ -228,27 +230,28 @@ struct ImagePreparer {
                 of: "@@GPU_ACCELERATION@@", with: instance.settings.gpuAcceleration ? "1" : "0")
             .replacingOccurrences(of: "@@VULKAN@@", with: instance.settings.vulkan ? "1" : "0")
             .replacingOccurrences(
-                of: "@@SCALE_HELPER_B64@@", with: try base64("multipass-desktop-scale.py"))
+                of: "@@SCALE_HELPER_B64@@", with: try base64("topwork-scale.py"))
             .replacingOccurrences(
-                of: "@@SCALE_AUTOSTART_B64@@", with: try base64("multipass-desktop-scale.desktop"))
+                of: "@@SCALE_AUTOSTART_B64@@", with: try base64("topwork-scale.desktop"))
             .replacingOccurrences(
-                of: "@@AUDIO_RULE_B64@@", with: try base64("51-multipass-desktop-audio.lua"))
+                of: "@@AUDIO_RULE_B64@@", with: try base64("51-topwork-audio.lua"))
             .replacingOccurrences(
-                of: "@@SCALE_UNIT_B64@@", with: try base64("multipass-desktop-scale.service"))
+                of: "@@SCALE_UNIT_B64@@", with: try base64("topwork-scale.service"))
             .replacingOccurrences(
-                of: "@@AUDIO_CONF_B64@@", with: try base64("51-multipass-desktop-audio.conf"))
-            .replacingOccurrences(of: "@@AGENT_B64@@", with: try base64("multipass-desktop-agent.py"))
+                of: "@@AUDIO_CONF_B64@@", with: try base64("51-topwork-audio.conf"))
+            .replacingOccurrences(of: "@@HALTING_B64@@", with: try base64("topwork-halting.py"))
+            .replacingOccurrences(of: "@@AGENT_B64@@", with: try base64("topwork-agent.py"))
             .replacingOccurrences(
-                of: "@@AGENT_UNIT_B64@@", with: try base64("multipass-desktop-agent.service"))
+                of: "@@AGENT_UNIT_B64@@", with: try base64("topwork-agent.service"))
             .replacingOccurrences(
-                of: "@@SESSION_AGENT_B64@@", with: try base64("multipass-desktop-session-agent.py"))
+                of: "@@SESSION_AGENT_B64@@", with: try base64("topwork-session-agent.py"))
             .replacingOccurrences(
                 of: "@@SESSION_AGENT_UNIT_B64@@",
-                with: try base64("multipass-desktop-session-agent.service"))
+                with: try base64("topwork-session-agent.service"))
             .replacingOccurrences(
-                of: "@@POWEROFF_PATH_B64@@", with: try base64("multipass-desktop-poweroff.path"))
+                of: "@@POWEROFF_PATH_B64@@", with: try base64("topwork-poweroff.path"))
             .replacingOccurrences(
-                of: "@@POWEROFF_UNIT_B64@@", with: try base64("multipass-desktop-poweroff.service"))
+                of: "@@POWEROFF_UNIT_B64@@", with: try base64("topwork-poweroff.service"))
 
         try makeSeedISO(userData: userData, hostName: hostName, at: instance.seedISOURL, hdiutil: hdiutil)
     }
@@ -291,7 +294,7 @@ struct ImagePreparer {
     }
 
     private func programsBase64(_ name: String) throws -> String {
-        Data(try resource("programs/spike/apps/\(name)").utf8).base64EncodedString()
+        Data(try resource("guest/programs/\(name)").utf8).base64EncodedString()
     }
 
     private func base64(_ name: String) throws -> String {

@@ -1,7 +1,7 @@
 import Carbon
 import Foundation
 
-/// Spike: the Mac's keyboard layout as an xkb keymap, so that a key types the same
+/// The Mac's keyboard layout as an xkb keymap, so that a key types the same
 /// character in a Linux window as in a Mac one. The guest compositor hands the keymap to
 /// the Linux programs, which translate key codes themselves.
 ///

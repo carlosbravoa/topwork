@@ -8,6 +8,8 @@ import Virtualization
 final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtualMachineDelegate {
     /// How long the guest gets to shut down before it is stopped by force.
     static let shutdownTimeout: TimeInterval = 90
+    /// How long the virtual machine has to stop by itself after the guest's power-off notice.
+    static let stopAfterHalting: TimeInterval = 4
     /// How long before the guest is told to shut down whatever its programs say.
     static let insistAfter: TimeInterval = 20
 
@@ -236,7 +238,7 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         vm.delegate = self
         self.vm = vm
         vmView.virtualMachine = vm
-        if #available(macOS 27.0, *), USBPassthrough.isEntitled {
+        if #available(macOS 27.0, *), !vm.usbControllers.isEmpty {
             usb = USBPassthrough(vm: vm)
         }
 
@@ -251,6 +253,16 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
                 self.window.makeFirstResponder(self.vmView)
                 self.matchDisplayToViewInPoints()
                 self.guestChannel.attach(to: vm)
+                // Ubuntu has stopped its services and its file systems; all that is left
+                // is the kernel's power-off. Now and then the virtual machine does not
+                // notice it. Then it is stopped here, which loses nothing.
+                self.guestChannel.onHalting = { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.stopAfterHalting) {
+                        guard let self, self.isRunning else { return }
+                        log("The guest powered off but the virtual machine kept running, stopping it")
+                        self.forceStop()
+                    }
+                }
                 self.onStart?(vm)
             case .failure(let error):
                 log("VM failed to start: \(error.localizedDescription)")

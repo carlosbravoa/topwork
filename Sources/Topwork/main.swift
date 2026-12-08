@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var fileSender: FileSender?
     private var linuxApps: LinuxApps?
     private var vmWindow: VMWindow!
+    private let usbMenuDelegate = USBMenuDelegate()
     private var signalSources: [DispatchSourceSignal] = []
     private var readyToQuit = false
     /// True once macOS was told that the quit goes on when the guest has stopped.
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
         vmWindow = VMWindow(title: "\(instanceName) — Ubuntu")
+        usbMenuDelegate.window = vmWindow
         vmWindow.onStopped = { [weak self] in
             guard let self else { return }
             readyToQuit = true
@@ -145,6 +147,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
                     apps.onShowDesktop = { [weak self] in self?.showDesktop() }
                     apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
+                    apps.onUSB = { [weak self] words in
+                        if #available(macOS 27.0, *) {
+                            (self?.vmWindow.usb as? USBPassthrough)?.script(words)
+                        }
+                    }
                     self.noteDesktop()
                     apps.watchRequests()
                     // Keeps the manager's list of this machine's programs current.
@@ -332,6 +339,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         machine.addItem(
             withTitle: "All Virtual Machines…", action: #selector(openManager(_:)), keyEquivalent: "")
         main.addItem(submenu: machine, title: "Virtual Machine")
+
+        if #available(macOS 27.0, *), USBPassthrough.isEntitled {
+            // Filled when opened: the USB devices of the Mac, ticked when attached to Ubuntu.
+            let usb = NSMenu(title: "USB")
+            usb.delegate = usbMenuDelegate
+            main.addItem(submenu: usb, title: "USB")
+        }
 
         let view = NSMenu(title: "View")
         let fullScreen = view.addItem(
@@ -734,5 +748,19 @@ final class AboutPanel: NSObject {
         credits.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: credits.length))
         NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
         NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// The USB menu is built before the virtual machine exists; it is passed on once it does.
+final class USBMenuDelegate: NSObject, NSMenuDelegate {
+    var window: VMWindow?
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if #available(macOS 27.0, *), let usb = window?.usb as? USBPassthrough {
+            usb.menuNeedsUpdate(menu)
+        } else {
+            menu.removeAllItems()
+            menu.addItem(withTitle: "The virtual machine is not running", action: nil, keyEquivalent: "")
+        }
     }
 }

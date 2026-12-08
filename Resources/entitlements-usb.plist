@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.virtualization</key>
+    <true/>
+    <!-- Under the hardened runtime the microphone needs this, besides the user's consent. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <!-- USB pass-through. A restricted entitlement: it is valid only together with the
+         provisioning profile embedded in the helper, whose application identifier and team
+         are repeated here. -->
+    <key>com.apple.developer.accessory-access.usb</key>
+    <true/>
+    <key>com.apple.application-identifier</key>
+    <string>ALSDK2XUDW.cl.brv.topwork</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>ALSDK2XUDW</string>
+</dict>
+</plist>

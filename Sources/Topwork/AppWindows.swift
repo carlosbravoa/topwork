@@ -1163,6 +1163,7 @@ final class LinuxApps {
     var onShowDesktop: (() -> Void)?
     /// …or for it to be put away, the machine going on for its programs.
     var onHideDesktop: (() -> Void)?
+    var onUSB: (([String]) -> Void)?
 
     init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
@@ -1594,6 +1595,9 @@ final class LinuxApps {
                 onShowDesktop?()
             } else if words.first == "hidedesktop" {
                 onHideDesktop?()
+            } else if words.first == "usb" {
+                // usb: lists the Mac's USB devices in the log; usb <name>: attaches or detaches one.
+                onUSB?(words)
             } else if words.first == "programs" {
                 refreshPrograms()
             } else if words.first == "list" {

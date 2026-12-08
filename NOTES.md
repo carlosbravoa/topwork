@@ -1743,3 +1743,37 @@ write `1` or `2` to `/etc/multipass-desktop/scale` in the guest.
 `diskGiB` and `release` only apply when the disk is created. To start over, delete the
 instance directory.
 
+
+## USB pass-through
+
+Status on 2026-12-07: implemented up to the first attach, which requires a USB device and
+a person at the Mac.
+
+- **Entitlement.** `com.apple.developer.accessory-access.usb` is the capability "Claim USB
+  Accessory" of an App ID in the developer portal. It is available without a request and is
+  granted by a Developer ID provisioning profile. The profile in use is "Topwork VM
+  Developer ID" for the App ID `cl.brv.topwork`; it also grants
+  `com.apple.developer.networking.vmnet`, which is unused. The profile is kept outside the
+  repository (`PROFILE` in the Makefile).
+- **Bundle identifiers.** The profile is valid for one identifier, and the process that
+  attaches devices is the VM helper. The helper is therefore `cl.brv.topwork`, the manager
+  `cl.brv.topwork.manager`, and launchers `cl.brv.topwork.launcher.<vm>-<program>`. macOS
+  treats the helper as a new application: microphone and notification permissions are
+  requested again.
+- **Build.** With a profile and a Developer ID, the profile is embedded in the helper
+  (`Contents/embedded.provisionprofile`) and the helper is signed with
+  `Resources/entitlements-usb.plist`. Without a profile the helper is built as before and
+  the USB menu is absent.
+- **Implementation.** `USBPassthrough.swift`: an XHCI controller is added to the machine;
+  devices are listed with `AAUSBAccessoryManager`, attached with `VZUSBPassthroughDevice`
+  on `VZUSBController`, and shown in the USB menu of the VM process, ticked when attached.
+  Scripted: the request `usb` lists the devices in `vm.log`, `usb <name>` attaches or
+  detaches.
+- **Verified.** The helper starts with the entitlement (an ad hoc signed build with it is
+  killed at launch). The listener is registered without error. The guest has the
+  controller (`lspci`: two Apple USB controllers; `lsusb`: buses 3 and 4). No USB device
+  was connected to the Mac, so no device has been attached yet.
+- **Open.** The first attach; the consent dialogue of macOS; behaviour while the helper has
+  no Dock icon (the framework documentation requires an ordinary application); devices in
+  use by macOS, such as a mounted USB stick; notarization of a build with an embedded
+  profile.

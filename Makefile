@@ -26,6 +26,9 @@ endif
 # The commit the app is built from, shown in its About panel next to the version.
 BUILD_ID := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell git diff --quiet HEAD 2>/dev/null || echo +)
 
+# The provisioning profile that grants the helper the USB entitlement (not in the repository).
+PROFILE  ?= $(HOME)/Library/Application Support/Topwork/Topwork_VM_Developer_ID.provisionprofile
+
 .PHONY: build open run dist notarize ip ssh clean
 
 VIRGL := vendor/virglrenderer/lib/libvirglrenderer.a
@@ -77,7 +80,16 @@ build: $(VIRGL)
 	$(SIGN) $(APP)/Contents/Frameworks/libMoltenVK.dylib
 	$(SIGN) $(APP)/Contents/Frameworks/libepoxy.0.dylib
 	$(SIGN) $(APP)/Contents/Helpers/TopworkLauncher
-	$(SIGN) --entitlements Resources/entitlements.plist $(HELPER)
+	# USB pass-through needs a provisioning profile for the helper's identifier. With one
+	# (and a Developer ID), the helper carries it and the USB entitlement; without, it is
+	# built as before and has no USB menu.
+	@if [ -f "$(PROFILE)" ] && [ "$(SIGN_ID)" != "-" ]; then \
+		cp "$(PROFILE)" $(HELPER)/Contents/embedded.provisionprofile; \
+		echo "USB pass-through: profile embedded"; \
+		$(SIGN) --entitlements Resources/entitlements-usb.plist $(HELPER); \
+	else \
+		$(SIGN) --entitlements Resources/entitlements.plist $(HELPER); \
+	fi
 	$(SIGN) --entitlements Resources/entitlements.plist $(APP)
 
 # Opens the manager window.

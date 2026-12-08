@@ -62,7 +62,7 @@ enum ProgramStore {
     }
 
     static func launcherIdentifier(_ program: LinuxProgram, _ instance: Instance) -> String {
-        "io.github.carlosbravoa.topwork.launcher."
+        "cl.brv.topwork.launcher."
             + "\(instance.name)-\(program.name)".unicodeScalars.map {
                 CharacterSet.alphanumerics.contains($0) && $0.isASCII ? String($0) : "-"
             }.joined()

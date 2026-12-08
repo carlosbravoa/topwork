@@ -18,6 +18,8 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
     private let vmView = VZVirtualMachineView()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private var vm: VZVirtualMachine?
+    /// USB pass-through of the running machine (`USBPassthrough`, macOS 27 with the entitlement).
+    private(set) var usb: AnyObject?
     private var forceStopTimer: Timer?
     private var insistTimer: Timer?
     private var retina = true
@@ -234,6 +236,9 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         vm.delegate = self
         self.vm = vm
         vmView.virtualMachine = vm
+        if #available(macOS 27.0, *), USBPassthrough.isEntitled {
+            usb = USBPassthrough(vm: vm)
+        }
 
         setStatus("Starting the virtual machine…")
         vm.start { [weak self] result in

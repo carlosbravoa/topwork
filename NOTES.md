@@ -121,7 +121,10 @@ The cache directory is `~/Library/Caches/Topwork`: cloud images, desktop base im
 | `cpus`, `memoryMiB` | | Size of the virtual machine |
 | `diskGiB`, `release` | | Applied only when the disk is created. `release` is the Ubuntu code name (`noble`, `resolute`) |
 | `diskPath`, `seedPath` | unset | Existing disk and seed. With both set, nothing is downloaded or provisioned |
-| `sharedFolders` | `[]` | Folders of the Mac shared with the guest |
+| `sharing` | `folders` | `none`, `folders` (the folders of `sharedFolders`) or `userFolders` (the Mac user folders, followed by the folders of `sharedFolders`) |
+| `sharedFolders` | `[]` | Folders of the Mac shared with the guest. With `folders` and an empty list: `share/` of the virtual machine |
+| `readOnlyFolders` | `[]` | The folders of `sharedFolders` that the guest cannot change |
+| `userFoldersReadOnly` | `true` | With `userFolders`: read-only access to the Mac user folders |
 | `portForwards` | `[]` | Port forwarding rules |
 | `macAddress` | generated | Kept stable so that the guest keeps its DHCP lease |
 | `retina` | `true` | `true`: one guest pixel per screen pixel, GNOME scaled to 200%. `false`: one guest pixel per point, stretched by the host |
@@ -748,6 +751,28 @@ framework of macOS 27.
 - Measured with a 256 MB file: 2.1 GB/s write, 3.8 GB/s read (`dd`, one run, the read
   probably cached).
 - `VMConfig.guestPath` translates a Mac path inside a shared folder to its guest path.
+- **Sharing setting.** `sharing` selects the content of the device: `none`, `folders` or
+  `userFolders`. `Instance.shares` is the single source for the device configuration and
+  for `guestPath`.
+  - `none`: the device is kept with an empty `VZMultipleDirectoryShare`, so that the
+    mount from fstab succeeds; `/mnt/host` is an empty folder that refuses writes.
+  - `folders`: one folder is mounted at `/mnt/host` itself; several folders appear under
+    their names.
+  - `userFolders`: Desktop, Documents, Downloads, Pictures, Music and Movies always
+    appear under their names, followed by the folders of `sharedFolders`.
+- **Read-only access** is `VZSharedDirectory(readOnly: true)` per folder. The mount in
+  the guest stays `rw`. Verified on 26.04 beside a read-write folder: reading works;
+  create, delete, rename and `mkdir` fail with "Operation not permitted" or "Permission
+  denied", also for root.
+- **Permission of macOS.** Desktop, Documents and Downloads are protected by macOS. With
+  `userFolders` the VM process lists the six folders when the virtual machine starts, so
+  that the requests of macOS appear at the start. On the development Mac all six folders
+  were listed from Ubuntu; whether a request was displayed is unknown.
+- **Home folder.** The home folder of the Mac user contains `~/.ssh`, access tokens,
+  `~/Library` and the disks of the virtual machines, and a share cannot exclude
+  subfolders. The manager shows a warning under a selected folder that is the home folder
+  or contains it. `userFolders` is the preset intended for access to the files of the Mac
+  user.
 
 ### Clipboard on the desktop
 
@@ -1477,7 +1502,7 @@ command-line switches, request verbs, signals and environment variables.
 | --- | --- |
 | `<name>` | Runs one virtual machine in this process |
 | `<name> --programs` | Starts the machine for its programs; the desktop window stays hidden |
-| `--create <name> [--release=<codename>] [--new-base] [--vulkan] [--password-stdin] [shared folder]` | Creates and starts a virtual machine as the New sheet does with its default values |
+| `--create <name> [--release=<codename>] [--new-base] [--vulkan] [--password-stdin] [--sharing=none|folders|userFolders] [--read-only=<folder>] [shared folder]` | Creates and starts a virtual machine as the New sheet does with its default values |
 | `--forward <name> <ubuntu port> [mac port]` | Adds a forwarded port |
 | `--send <name> <file or folder>…` | Copies files into the Downloads folder of a running machine |
 | `--programs-setup <vm>` | Runs Set Up Programs |

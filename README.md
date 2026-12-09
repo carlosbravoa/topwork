@@ -46,12 +46,12 @@ are running. The functions of the manager are listed below.
 
 | Function | Description |
 | --- | --- |
-| New (+) | Name, Ubuntu release, password, CPUs, memory, disk size, Retina display, GPU acceleration, Vulkan and an optional shared folder are selected. |
+| New (+) | Name, Ubuntu release, password, CPUs, memory, disk size, Retina display, GPU acceleration, Vulkan and the sharing with the Mac are selected. |
 | Start, Start Without Desktop, Shut Down | Start Without Desktop starts the virtual machine for its programs only. A shutdown is requested from Ubuntu. If Ubuntu has not stopped after 90 seconds, the virtual machine is stopped by force. |
 | Show Desktop, Hide Desktop | The desktop window of a running virtual machine is shown or hidden. With the desktop hidden, the virtual machine remains available for Linux programs. |
 | Programs | The Linux programs of the virtual machine are listed and opened. See [Linux programs as Mac windows](#linux-programs-as-mac-windows). |
 | Resources | CPUs, memory and disk size. Changes are applied at the next start. The disk can only be enlarged. |
-| Shared Folders | Folders of the Mac are made available in Ubuntu under `/mnt/host` and `~/Host`. Changes are applied at the next start. |
+| Sharing with the Mac | Selects what of the Mac is available in Ubuntu under `/mnt/host` and `~/Host`: nothing, selected folders, or the Mac user folders (Desktop, Documents, Downloads, Pictures, Music, Movies). Each selected folder and the set of Mac user folders are read-write or read-only. Changes are applied at the next start. |
 | Port Forwarding | A port of Ubuntu is made reachable on the Mac. See [Port forwarding](#port-forwarding). |
 | Access | The Ubuntu user is `ubuntu`. A chosen password is stored only as a hash. A generated password is stored in the file `guest-password` and can be copied to the clipboard. |
 | Delete | The files of the virtual machine are moved to the Trash. |
@@ -204,7 +204,9 @@ The main keys of `config.json`:
   "memoryMiB": 8192,
   "diskGiB": 40,
   "release": "resolute",
-  "sharedFolders": ["~/Projects"],
+  "sharing": "folders",
+  "sharedFolders": ["~/Projects", "~/Reference"],
+  "readOnlyFolders": ["~/Reference"],
   "portForwards": [{ "hostPort": 8080, "guestPort": 80, "anyAddress": false }],
   "retina": true,
   "gpuAcceleration": true,

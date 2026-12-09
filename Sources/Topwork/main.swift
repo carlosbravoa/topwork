@@ -219,6 +219,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         configured.settings.microphone = false
                     }
                 }
+                // The Mac user folders: macOS asks for permission at the first access to
+                // Desktop, Documents and Downloads. Reading them now places the requests at
+                // the start instead of the first access by Ubuntu.
+                if configured.settings.sharing == InstanceSettings.sharingUserFolders {
+                    let folders = Instance.userFolderURLs
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        for folder in folders {
+                            do {
+                                _ = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+                            } catch {
+                                log("Sharing: no access to \(folder.path): \(error.localizedDescription)")
+                            }
+                        }
+                    }
+                }
                 vmWindow.start(
                     with: try VMConfig.build(for: configured, customDevices: customDevices),
                     retina: instance.settings.retina)
@@ -747,6 +762,14 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
                 model.draftRebuildBase = true
             } else if argument == "--vulkan" {
                 model.draft.vulkan = true
+            } else if argument.hasPrefix("--sharing=") {
+                // `none`, `folders` or `userFolders`, as the Share menu of the New sheet.
+                model.draft.sharing = String(argument.dropFirst("--sharing=".count))
+            } else if argument.hasPrefix("--read-only=") {
+                // A shared folder that Ubuntu can read and cannot change.
+                let folder = String(argument.dropFirst("--read-only=".count))
+                model.draft.sharedFolders.append(folder)
+                model.draft.readOnlyFolders.append(folder)
             } else if argument == "--password-stdin" {
                 // The password for the user `ubuntu`, as one line on standard input.
                 password = readLine(strippingNewline: true)

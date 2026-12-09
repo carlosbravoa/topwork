@@ -19,6 +19,9 @@ struct VMItem: Identifiable, Equatable {
         a.instance.name == b.instance.name && a.pid == b.pid && a.desktopShown == b.desktopShown
             && a.instance.settings.summary == b.instance.settings.summary
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
+            && a.instance.settings.sharing == b.instance.settings.sharing
+            && a.instance.settings.readOnlyFolders == b.instance.settings.readOnlyFolders
+            && a.instance.settings.userFoldersReadOnly == b.instance.settings.userFoldersReadOnly
             && a.instance.settings.portForwards == b.instance.settings.portForwards
             && a.instance.settings.microphone == b.instance.settings.microphone
             && a.instance.settings.usbPassthrough == b.instance.settings.usbPassthrough
@@ -477,32 +480,10 @@ private struct VMDetail: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
 
-            Section("Shared Folders") {
-                if settings.sharedFolders.isEmpty {
-                    LabeledContent("Default folder") {
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting(
-                                item.instance.sharedFolderURLs)
-                        }
-                    }
-                }
-                ForEach(settings.sharedFolders, id: \.self) { folder in
-                    HStack {
-                        Image(systemName: "folder")
-                        Text(folder).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button {
-                            model.update(name) { $0.sharedFolders.removeAll { $0 == folder } }
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .help("Stop sharing this folder")
-                    }
-                }
-                Button("Add Folder…") { addFolders() }
-                Text(sharedFoldersNote).font(.caption).foregroundStyle(.secondary)
-            }
+            SharingSection(
+                settings: settings, defaultFolder: item.instance.defaultShareURL,
+                note: "Changes apply the next time the virtual machine starts."
+            ) { change in model.update(name) { change(&$0) } }
 
             Section("Port Forwarding") {
                 ForEach(settings.portForwards, id: \.self) { rule in
@@ -608,25 +589,10 @@ private struct VMDetail: View {
         return model.forwardStatus[name]?.first { $0.hostPort == rule.hostPort }?.error
     }
 
-    private var sharedFoldersNote: String {
-        switch settings.sharedFolders.count {
-        case 0, 1:
-            return "The folder appears in Ubuntu at /mnt/host, also reachable as “Host” in the home folder. Changes apply the next time the virtual machine starts."
-        default:
-            return "Each folder appears in Ubuntu under /mnt/host, also reachable as “Host” in the home folder. Changes apply the next time the virtual machine starts."
-        }
-    }
-
     private func binding<T>(_ keyPath: WritableKeyPath<InstanceSettings, T>) -> Binding<T> {
         Binding(
             get: { item.instance.settings[keyPath: keyPath] },
             set: { value in model.update(name) { $0[keyPath: keyPath] = value } })
-    }
-
-    private func addFolders() {
-        for path in FolderPicker.pick() where !settings.sharedFolders.contains(path) {
-            model.update(name) { $0.sharedFolders.append(path) }
-        }
     }
 }
 
@@ -639,6 +605,123 @@ enum FolderPicker {
         panel.prompt = "Share"
         panel.message = "Choose folders to share with the virtual machine"
         return panel.runModal() == .OK ? panel.urls.map(\.path) : []
+    }
+}
+
+/// The part of a form that selects what of the Mac a virtual machine gets.
+struct SharingSection: View {
+    let settings: InstanceSettings
+    /// The private folder of an existing virtual machine, shown while no folder is selected.
+    let defaultFolder: URL?
+    let note: String
+    let update: (@escaping (inout InstanceSettings) -> Void) -> Void
+
+    private var usesUserFolders: Bool { settings.sharing == InstanceSettings.sharingUserFolders }
+
+    var body: some View {
+        Section("Sharing with the Mac") {
+            Picker(
+                "Share",
+                selection: Binding(
+                    get: { settings.sharing },
+                    set: { value in update { $0.sharing = value } })
+            ) {
+                Text("Nothing").tag(InstanceSettings.sharingNone)
+                Text("Selected folders").tag(InstanceSettings.sharingFolders)
+                Text("Mac user folders").tag(InstanceSettings.sharingUserFolders)
+            }
+            if usesUserFolders {
+                Picker(
+                    "Access to the Mac user folders",
+                    selection: Binding(
+                        get: { settings.userFoldersReadOnly },
+                        set: { value in update { $0.userFoldersReadOnly = value } })
+                ) {
+                    Text("Read only").tag(true)
+                    Text("Read and write").tag(false)
+                }
+            }
+            if settings.sharing != InstanceSettings.sharingNone {
+                if !usesUserFolders, settings.sharedFolders.isEmpty, let defaultFolder {
+                    LabeledContent("Folder of this virtual machine") {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([defaultFolder])
+                        }
+                    }
+                }
+                ForEach(settings.sharedFolders, id: \.self) { folder in
+                    HStack {
+                        Image(systemName: "folder")
+                        Text(folder).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Picker(
+                            "Access",
+                            selection: Binding(
+                                get: { settings.readOnlyFolders.contains(folder) },
+                                set: { readOnly in
+                                    update {
+                                        $0.readOnlyFolders.removeAll { $0 == folder }
+                                        if readOnly { $0.readOnlyFolders.append(folder) }
+                                    }
+                                })
+                        ) {
+                            Text("Read and write").tag(false)
+                            Text("Read only").tag(true)
+                        }
+                        .labelsHidden().fixedSize()
+                        Button {
+                            update {
+                                $0.sharedFolders.removeAll { $0 == folder }
+                                $0.readOnlyFolders.removeAll { $0 == folder }
+                            }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Stop sharing this folder")
+                    }
+                    if SharingSection.exposesHome(folder) {
+                        Label(
+                            "This folder contains the home folder of the Mac user: keys, access tokens, application data in Library and the disks of the virtual machines. Every program in Ubuntu can read them"
+                                + (settings.readOnlyFolders.contains(folder)
+                                    ? "." : " and change or delete them."),
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Button(usesUserFolders ? "Add Another Folder…" : "Add Folder…") {
+                    for path in FolderPicker.pick() where !settings.sharedFolders.contains(path) {
+                        update { $0.sharedFolders.append(path) }
+                    }
+                }
+            }
+            Text(explanation + " " + note).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var explanation: String {
+        switch settings.sharing {
+        case InstanceSettings.sharingNone:
+            return "Ubuntu gets no folder of the Mac."
+        case InstanceSettings.sharingUserFolders:
+            return "Desktop, Documents, Downloads, Pictures, Music and Movies of the Mac appear in Ubuntu under /mnt/host, also reachable as “Host” in the home folder. macOS asks for permission for some of them when the virtual machine starts."
+        default:
+            if settings.sharedFolders.isEmpty {
+                return "With no folder selected, the virtual machine gets an empty folder of its own. It appears in Ubuntu at /mnt/host, also reachable as “Host” in the home folder."
+            }
+            return settings.sharedFolders.count == 1
+                ? "The folder appears in Ubuntu at /mnt/host, also reachable as “Host” in the home folder."
+                : "Each folder appears in Ubuntu under /mnt/host, also reachable as “Host” in the home folder."
+        }
+    }
+
+    /// Whether a folder is the home folder of the Mac user or contains it.
+    static func exposesHome(_ folder: String) -> Bool {
+        let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        let path = URL(fileURLWithPath: (folder as NSString).expandingTildeInPath)
+            .resolvingSymlinksInPath().path
+        return home == path || home.hasPrefix(path == "/" ? "/" : path + "/")
     }
 }
 
@@ -738,28 +821,9 @@ struct NewVMSheet: View {
                     Text("Can be changed later.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("Shared Folders") {
-                    ForEach(settings.sharedFolders, id: \.self) { folder in
-                        HStack {
-                            Image(systemName: "folder")
-                            Text(folder).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            Button {
-                                model.draft.sharedFolders.removeAll { $0 == folder }
-                            } label: {
-                                Image(systemName: "minus.circle")
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    Button("Add Folder…") {
-                        for path in FolderPicker.pick() where !settings.sharedFolders.contains(path) {
-                            model.draft.sharedFolders.append(path)
-                        }
-                    }
-                    Text("With no folder chosen, the virtual machine gets an empty folder of its own. Folders can be changed later.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                SharingSection(
+                    settings: settings, defaultFolder: nil, note: "Can be changed later."
+                ) { change in change(&model.draft) }
                 Section {
                     Toggle("Start it now", isOn: $model.draftStartNow)
                     if let days = ImagePreparer.baseImageAgeInDays(release: settings.release),

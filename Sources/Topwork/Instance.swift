@@ -51,6 +51,17 @@ struct InstanceSettings: Codable {
     /// Host folders exposed to the guest under the `hostshare` virtiofs tag.
     /// Defaults to `share/` in the instance directory.
     var sharedFolders: [String] = []
+    /// What of the Mac the guest sees: `none`, `folders` (the folders of `sharedFolders`) or
+    /// `userFolders` (Desktop, Documents, Downloads, Pictures, Music and Movies of the Mac
+    /// user, followed by the folders of `sharedFolders`).
+    var sharing = InstanceSettings.sharingFolders
+    /// The folders of `sharedFolders` that the guest can read and cannot change.
+    var readOnlyFolders: [String] = []
+    /// With `userFolders`: whether the guest can only read the Mac user folders.
+    var userFoldersReadOnly = true
+    static let sharingNone = "none"
+    static let sharingFolders = "folders"
+    static let sharingUserFolders = "userFolders"
     /// Ports of the guest that the Mac forwards to it. Followed while the VM runs.
     var portForwards: [PortForward] = []
     /// Kept stable so the guest keeps its DHCP lease. Generated on first run.
@@ -108,6 +119,10 @@ struct InstanceSettings: Codable {
         diskPath = try c.decodeIfPresent(String.self, forKey: .diskPath)
         seedPath = try c.decodeIfPresent(String.self, forKey: .seedPath)
         sharedFolders = try c.decodeIfPresent([String].self, forKey: .sharedFolders) ?? []
+        sharing = try c.decodeIfPresent(String.self, forKey: .sharing) ?? sharing
+        readOnlyFolders = try c.decodeIfPresent([String].self, forKey: .readOnlyFolders) ?? []
+        userFoldersReadOnly =
+            try c.decodeIfPresent(Bool.self, forKey: .userFoldersReadOnly) ?? userFoldersReadOnly
         portForwards = try c.decodeIfPresent([PortForward].self, forKey: .portForwards) ?? []
         macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress)
         retina = try c.decodeIfPresent(Bool.self, forKey: .retina) ?? retina
@@ -163,13 +178,60 @@ struct Instance {
         return directory.appendingPathComponent("disk.raw")
     }
 
-    var sharedFolderURLs: [URL] {
-        if settings.sharedFolders.isEmpty {
-            return [directory.appendingPathComponent("share", isDirectory: true)]
+    /// A folder of the Mac as the guest gets it.
+    struct Share {
+        /// Name under /mnt/host when the guest gets several folders.
+        let name: String
+        let url: URL
+        let readOnly: Bool
+    }
+
+    /// The folders of the Mac user that `userFolders` shares.
+    static var userFolderURLs: [URL] {
+        let kinds: [FileManager.SearchPathDirectory] = [
+            .desktopDirectory, .documentDirectory, .downloadsDirectory, .picturesDirectory,
+            .musicDirectory, .moviesDirectory,
+        ]
+        return kinds.compactMap { FileManager.default.urls(for: $0, in: .userDomainMask).first }
+    }
+
+    /// The private folder of the virtual machine, shared when no folder is selected.
+    var defaultShareURL: URL { directory.appendingPathComponent("share", isDirectory: true) }
+
+    /// The folders the guest gets, in the order of their names under /mnt/host.
+    var shares: [Share] {
+        var result: [Share] = []
+        func add(_ url: URL, readOnly: Bool) {
+            var name = url.lastPathComponent
+            var suffix = 2
+            while result.contains(where: { $0.name == name }) {
+                name = "\(url.lastPathComponent)-\(suffix)"
+                suffix += 1
+            }
+            result.append(Share(name: name, url: url, readOnly: readOnly))
         }
-        return settings.sharedFolders.map {
-            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+        switch settings.sharing {
+        case InstanceSettings.sharingNone:
+            return []
+        case InstanceSettings.sharingUserFolders:
+            for url in Instance.userFolderURLs {
+                add(url, readOnly: settings.userFoldersReadOnly)
+            }
+        default:
+            if settings.sharedFolders.isEmpty { add(defaultShareURL, readOnly: false) }
         }
+        for folder in settings.sharedFolders {
+            add(
+                URL(fileURLWithPath: (folder as NSString).expandingTildeInPath, isDirectory: true),
+                readOnly: settings.readOnlyFolders.contains(folder))
+        }
+        return result
+    }
+
+    /// Whether the only folder is mounted at /mnt/host itself. The Mac user folders always
+    /// appear under their names.
+    var shareIsRoot: Bool {
+        settings.sharing != InstanceSettings.sharingUserFolders && shares.count == 1
     }
 
     static let supportDirectory: URL = {
@@ -198,8 +260,11 @@ struct Instance {
             instance.settings.macAddress = VZMACAddress.randomLocallyAdministered().string
             try instance.save()
         }
-        for folder in instance.sharedFolderURLs {
-            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The Mac user folders exist, and macOS asks for permission on access to them.
+        if instance.settings.sharing != InstanceSettings.sharingUserFolders {
+            for share in instance.shares {
+                try fm.createDirectory(at: share.url, withIntermediateDirectories: true)
+            }
         }
         return instance
     }

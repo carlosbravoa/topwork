@@ -97,16 +97,17 @@ enum VMConfig {
         config.networkDevices = [network]
 
         // Shared folders
-        let folders = instance.sharedFolderURLs
+        // With no folder the device stays, so that the mount of the guest succeeds on an
+        // empty folder.
+        let shares = instance.shares
         let fileSystem = VZVirtioFileSystemDeviceConfiguration(tag: shareTag)
-        if folders.count == 1 {
+        if instance.shareIsRoot {
             fileSystem.share = VZSingleDirectoryShare(
-                directory: VZSharedDirectory(url: folders[0], readOnly: false))
+                directory: VZSharedDirectory(url: shares[0].url, readOnly: shares[0].readOnly))
         } else {
             var directories: [String: VZSharedDirectory] = [:]
-            for folder in folders {
-                directories[uniqueName(folder.lastPathComponent, in: directories)] =
-                    VZSharedDirectory(url: folder, readOnly: false)
+            for share in shares {
+                directories[share.name] = VZSharedDirectory(url: share.url, readOnly: share.readOnly)
             }
             fileSystem.share = VZMultipleDirectoryShare(directories: directories)
         }
@@ -153,30 +154,14 @@ enum VMConfig {
     /// (mounted at /mnt/host; with several folders, each under its name).
     static func guestPath(for file: URL, instance: Instance) -> String? {
         let path = file.resolvingSymlinksInPath().path
-        let folders = instance.sharedFolderURLs
-        var names: [String: VZSharedDirectory] = [:]
-        for folder in folders {
-            var mount = "/mnt/host"
-            if folders.count > 1 {
-                let name = uniqueName(folder.lastPathComponent, in: names)
-                names[name] = VZSharedDirectory(url: folder, readOnly: false)
-                mount += "/" + name
-            }
-            let root = folder.resolvingSymlinksInPath().path
+        let atRoot = instance.shareIsRoot
+        for share in instance.shares {
+            let mount = atRoot ? "/mnt/host" : "/mnt/host/" + share.name
+            let root = share.url.resolvingSymlinksInPath().path
             if path == root { return mount }
             if path.hasPrefix(root + "/") { return mount + String(path.dropFirst(root.count)) }
         }
         return nil
-    }
-
-    private static func uniqueName(_ name: String, in used: [String: VZSharedDirectory]) -> String {
-        var candidate = name
-        var suffix = 2
-        while used[candidate] != nil {
-            candidate = "\(name)-\(suffix)"
-            suffix += 1
-        }
-        return candidate
     }
 
     private static func clamp<T: Comparable>(_ value: T, _ low: T, _ high: T) -> T {

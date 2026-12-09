@@ -53,7 +53,7 @@ runcmd:
   # linux-modules-extra (sound and other drivers the desktop needs).
   - |
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q ubuntu-desktop-minimal spice-vdagent \
-        linux-image-generic > /var/log/topwork-desktop.log 2>&1 \
+        linux-image-generic systemd-zram-generator > /var/log/topwork-desktop.log 2>&1 \
         || tail -n 30 /var/log/topwork-desktop.log > /dev/hvc0
   - apt-get remove -y gnome-initial-setup || true
   # Memory. Ubuntu 26.04 reserves 512 MB for a second kernel that records crash dumps
@@ -63,7 +63,10 @@ runcmd:
     apt-get purge -y kdump-tools > /dev/null 2>&1 || true
     rm -f /etc/default/grub.d/kdump-tools.cfg
     update-grub > /dev/null 2>&1 || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q systemd-zram-generator > /dev/null 2>&1 || true
+    # systemd-zram-generator is installed with the desktop above: on 24.04 names are not
+    # resolved for a while after the desktop installation, and a download here failed.
+    dpkg -s systemd-zram-generator > /dev/null 2>&1 \
+        || echo "TOPWORK: systemd-zram-generator is not installed; no swap" > /dev/hvc0
     printf '[zram0]\nzram-size = ram / 2\ncompression-algorithm = zstd\n' > /etc/systemd/zram-generator.conf
   - apt-get clean
   # Copies must not share an identity: an empty machine-id is made anew at the next boot.

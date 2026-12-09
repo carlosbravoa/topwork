@@ -170,11 +170,12 @@ copy of the base image with its own cloud-init seed.
   A failure fails the base image build, so that a base image without program support is
   never kept.
 - The version number in the file name is `ImagePreparer.baseVersion` and is raised when
-  the content of the base image changes. Version 2 added program support. Version 3, the
-  current value, adds the keyring stand-in for programs, removes the crash-dump
+  the content of the base image changes. Version 2 added program support. Version 3 adds the keyring stand-in for programs, removes the crash-dump
   reservation (`kdump-tools`) and adds compressed swap (`systemd-zram-generator`, half of
   the memory, zstd). Verified on 2026-12-09: both base images were built with version 3 and
   the regression suite passed on them.
+  Version 4, the current value, contains the sound rules and the authentication agent, and
+  on 24.04 the compressed swap, which version 3 lacked there.
 - After a base image is built, base images of the same release with a lower version number
   are deleted from the cache. Disks created from them are independent copies.
 - A second virtual machine created while the base image is being built waits for the
@@ -1415,6 +1416,27 @@ With the desktop window shown and nobody logged in, 1,503 MB were used on `mem26
 
 Unmeasured: the same values on Ubuntu 24.04 and with 4 GB; the behaviour under memory
 pressure with zram.
+
+Measurements of 2026-12-09 on 24.04 (`m24`, 4096 MiB, base image version 4, started for
+its programs, no desktop login):
+
+- Idle: 507 MB used, 3,397 available; swap 1,952 MB on zram, unused.
+- With Firefox on one page: 1,023 MB used, 2,881 available.
+- With 3,000 MB allocated beside Firefox (half random bytes, half a repeated byte): 3,548
+  MB used, 890 MB in swap, held in 395 MB of memory by zstd; no process was killed, and
+  the program list was answered in 1 second. After the release: 899 MB used.
+- The same test on a 24.04 virtual machine without swap ended with the kernel killing the
+  allocating process. Base images of 24.04 before 2026-12-09 lack
+  `systemd-zram-generator`: its download followed the desktop installation, during which
+  names are not resolved on 24.04. The package is now installed in the same step as the
+  desktop.
+- 26.04 (`ag26`, 8192 MiB, programs only, idle): 989 MB used, 6,924 available, 3.9 GB swap.
+
+Playback, 2026-12-09: a 10-minute 720p VP9 video with sound from Wikimedia Commons, in
+Firefox as a Mac window, sampled once a minute with `pw-top` and the frame counter of the
+app. 26.04: 0 errors on the playback device and on the Firefox stream, 59.9 to 60.0
+frames/s (minimum 58.7), while a base image was being built on the same Mac. 24.04: 0
+errors, 59.7 to 59.9 frames/s (minimum 58.2).
 
 ## 14. Build, signing and release
 

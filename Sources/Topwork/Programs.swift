@@ -62,6 +62,81 @@ enum ProgramStore {
         LinuxApps.cacheURL(instance).appendingPathComponent("launchers", isDirectory: true)
     }
 
+    /// Topwork.app, also when the code runs in the helper app of a virtual machine.
+    static var appURL: URL {
+        let bundle = Bundle.main.bundleURL
+        return bundle.lastPathComponent == VMLauncher.helperName
+            ? bundle.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            : bundle
+    }
+
+    /// Open With of the Finder lists the Linux apps of a virtual machine while it runs.
+    /// The launchers in the virtual machine's own folder carry the kinds of file; they
+    /// are made when its list of apps arrives and removed when it stops. Launchers in
+    /// Applications carry none, so a stopped virtual machine is absent from Open With.
+    static func setOpenWith(_ instance: Instance, on: Bool) {
+        let files = FileManager.default
+        let directory = runningLauncherDirectory(instance)
+        guard on else {
+            try? files.removeItem(at: directory)
+            return
+        }
+        guard files.fileExists(atPath: appURL.appendingPathComponent("Contents/Helpers/TopworkLauncher").path)
+        else { return }
+        let programs = load(instance).filter { !documentTypes($0).isEmpty }
+        var wanted: Set<String> = []
+        var made = 0
+        for program in programs {
+            let app = runningLauncherURL(program, instance)
+            wanted.insert(app.lastPathComponent)
+            if let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                info["TopworkCommand"] as? String == program.command,
+                info["TopworkApp"] as? String == appURL.path,
+                info["CFBundleDisplayName"] as? String == displayName(program, instance, inApplications: false),
+                !((info["CFBundleDocumentTypes"] as? [Any]) ?? []).isEmpty
+            { continue }
+            if (try? makeLauncher(program, instance, in: directory)) != nil { made += 1 }
+        }
+        // Launchers of apps that are no longer listed, or that open no kind of file.
+        for app in (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where app.pathExtension == "app" && !wanted.contains(app.lastPathComponent) {
+            guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                let identifier = info["CFBundleIdentifier"] as? String,
+                NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
+            else { continue }
+            try? files.removeItem(at: app)
+        }
+        if made > 0 { log("Open With: \(made) launchers of \(instance.name) registered") }
+    }
+
+    /// Removes the Open With launchers of virtual machines that are not running: a
+    /// virtual machine that ended without notice leaves them.
+    static func clearOpenWithOfStopped() {
+        let files = FileManager.default
+        for directory in (try? files.contentsOfDirectory(at: Instance.supportDirectory, includingPropertiesForKeys: nil)) ?? [] {
+            let name = directory.lastPathComponent
+            guard InstanceStore.runningPID(name) == nil else { continue }
+            try? files.removeItem(at: directory.appendingPathComponent("apps/launchers", isDirectory: true))
+        }
+    }
+
+    private static var severalMachines: Bool {
+        let files = FileManager.default
+        let found = (try? files.contentsOfDirectory(at: Instance.supportDirectory, includingPropertiesForKeys: nil)) ?? []
+        return found.filter { files.fileExists(atPath: $0.appendingPathComponent("config.json").path) }.count > 1
+    }
+
+    /// The name the Finder and the Dock show. With several virtual machines the name of
+    /// the virtual machine is part of it: the same app may exist in each.
+    private static func displayName(_ program: LinuxProgram, _ instance: Instance, inApplications: Bool) -> String {
+        inApplications || severalMachines ? "\(program.name) (\(instance.name))" : program.name
+    }
+
+    private static func runningLauncherURL(_ program: LinuxProgram, _ instance: Instance) -> URL {
+        runningLauncherDirectory(instance).appendingPathComponent(
+            launcherURL(program, instance).lastPathComponent.replacingOccurrences(of: " (\(instance.name))", with: ""))
+    }
+
     static func launcherIdentifier(_ program: LinuxProgram, _ instance: Instance) -> String {
         "cl.brv.topwork.launcher."
             + "\(instance.name)-\(program.name)".unicodeScalars.map {
@@ -187,8 +262,10 @@ enum ProgramStore {
                 let machine = info["TopworkVM"] as? String, let command = info["TopworkCommand"] as? String,
                 let identifier = info["CFBundleIdentifier"] as? String
             else { continue }
+            // Launchers in Applications carry no kinds of file since 2026-12-09.
             let current = identifier.hasPrefix("cl.brv.topwork.launcher.")
                 && info["TopworkApp"] as? String == Bundle.main.bundlePath
+                && ((info["CFBundleDocumentTypes"] as? [Any]) ?? []).isEmpty
             if current { continue }
             if machines[machine] == nil {
                 guard files.fileExists(atPath: Instance.supportDirectory.appendingPathComponent(machine).path),
@@ -239,7 +316,7 @@ enum ProgramStore {
 
         // The launcher's program is a copy of the small one Topwork carries: it takes the
         // files the Finder hands over, which a script cannot.
-        let stub = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TopworkLauncher")
+        let stub = appURL.appendingPathComponent("Contents/Helpers/TopworkLauncher")
         guard files.fileExists(atPath: stub.path) else {
             throw TopworkError("This copy of Topwork has no launcher program (Contents/Helpers/TopworkLauncher).")
         }
@@ -249,9 +326,7 @@ enum ProgramStore {
             "CFBundleExecutable": "launch",
             "CFBundleIdentifier": identifier,
             "CFBundleName": program.name,
-            // With the virtual machine: Open With of the Finder lists this name, and the
-            // same program may exist in several virtual machines.
-            "CFBundleDisplayName": directory == nil ? "\(program.name) (\(instance.name))" : program.name,
+            "CFBundleDisplayName": displayName(program, instance, inApplications: directory == nil),
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0",
             "CFBundleInfoDictionaryVersion": "6.0",
@@ -259,10 +334,11 @@ enum ProgramStore {
             "NSHighResolutionCapable": true,
             "TopworkVM": instance.name,
             "TopworkCommand": program.command,
-            "TopworkApp": Bundle.main.bundlePath,
+            "TopworkApp": appURL.path,
             // The kinds of file the Linux program says it opens, so the Finder offers it under
             // Open With. "Alternate": it never takes a kind of file away from a Mac program.
-            "CFBundleDocumentTypes": documentTypes(program),
+            // Only the launchers of a running virtual machine carry them (setOpenWith).
+            "CFBundleDocumentTypes": directory == nil ? [] : documentTypes(program),
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: app.appendingPathComponent("Contents/Info.plist"))

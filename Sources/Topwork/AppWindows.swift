@@ -1389,6 +1389,8 @@ final class LinuxApps {
                     try? lines.sorted().joined(separator: "\n").write(
                         to: directory.appendingPathComponent("programs.tsv"), atomically: true, encoding: .utf8)
                     log("Apps: \(lines.count) programs listed")
+                    let instance = self.instance
+                    DispatchQueue.global(qos: .utility).async { ProgramStore.setOpenWith(instance, on: true) }
                     return
                 }
                 self.ask("icon \(icons[index].name)") { data in
@@ -1526,6 +1528,9 @@ final class LinuxApps {
         }
         log("Apps: notification from “\(app)”: “\(title)”")
         let center = UNUserNotificationCenter.current()
+        // macOS shows no banner for the application in front unless a delegate asks for
+        // it, and a Linux window that sends a notification is usually in front.
+        center.delegate = NotificationPresenter.shared
         center.requestAuthorization(options: [.alert, .sound]) { granted, error in
             guard granted else {
                 log("Apps: notification from “\(app)” not shown: notifications are not allowed for Topwork"
@@ -1823,5 +1828,19 @@ final class LaunchNotice {
         spinner.isHidden = true
         label.stringValue = "\(name) could not be opened. \(text)"
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [panel] in panel.orderOut(nil) }
+    }
+}
+
+
+/// Notifications of Linux apps are shown as banners while a window of the virtual machine
+/// is in front.
+final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationPresenter()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
     }
 }

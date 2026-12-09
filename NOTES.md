@@ -844,6 +844,13 @@ framework of macOS 27.
   playback the higher `priority.driver`, and set `api.alsa.period-size` 1024 and
   `api.alsa.headroom` 2048, the values PipeWire applies in virtual machines (Apple's
   hypervisor is not recognised as one: `systemd-detect-virt` reports `apple`).
+- **Capture.** The input device has `api.alsa.headroom` 0. With 2048, as for playback,
+  about 12% of the frames arrived (33,804 of 288,000 in 6 s with `pw-record`; one
+  period every 186 ms), heard in Audacity as a recording that runs too fast. Without
+  any rule half of the frames arrived. With headroom 0: 284,684 of 288,000, and a
+  1000 Hz tone of the Mac is recorded at 1000 Hz through the ALSA device of PipeWire,
+  the path Audacity uses. Reading `hw:0,1` directly was correct in all cases. Measured
+  on 26.04 on 2026-12-09; 24.04 has the same value and is unmeasured.
 - Measured on 2026-12-09 with a 12 s tone (`pw-play`), `ERR` after 10 s:
 
   | Release | Before (output / input) | After |
@@ -1186,6 +1193,11 @@ matches an Ubuntu session.
 
 - **Program names.** The list shows the name of the desktop entry: the snap `snap-store`
   is listed as "App Center".
+- **Notifications in front.** macOS shows no banner for the application in front unless
+  the delegate of `UNUserNotificationCenter` asks for it (`willPresent`).
+  `NotificationPresenter` asks for banner, list and sound: a Linux window that sends a
+  notification is a window of the application in front. Before 2026-12-09 the log read
+  "shown" and nothing appeared (finding 16 of the second test session, second report).
 - **Notifications.** `guest/programs/programs-notify.py` runs on each session bus that the
   programs use. Where `org.freedesktop.Notifications` has no owner (the private bus of a
   program) it is the service; where a desktop owns it (the bus of the user with GNOME
@@ -1317,7 +1329,17 @@ matches an Ubuntu session.
 - **Open With.** `CFBundleDocumentTypes` of the launcher lists the Mac types for the
   `MimeType` values of the desktop entry (`UTType(mimeType:)`) with rank `Alternate`, so
   the Finder offers the launcher under Open With and never makes it the default.
-  Launchers are registered with `LSRegisterURL`.
+  Launchers are registered with `LSRegisterURL`. Since 2026-12-09 only the launchers in
+  the virtual machine's own folder (`<instance>/apps/launchers`) carry the types, and
+  they exist while the virtual machine runs: `ProgramStore.setOpenWith` makes them in
+  the process of the virtual machine when the list of programs arrives and removes the
+  folder at its end; the manager removes the folders of stopped virtual machines at its
+  start (`clearOpenWithOfStopped`) and makes launchers in Applications again without
+  types (`refreshLaunchers`). Reason: with several virtual machines, Open With listed
+  every app of every virtual machine. With more than one virtual machine the display
+  name carries the name of the virtual machine. Checked with
+  `NSWorkspace.urlsForApplications(toOpen:)`: 7 launchers of a 26.04 virtual machine
+  after its start, none after its end.
 - **Opening files.** A file inside a shared folder is opened in place through its guest
   path, so saving writes to the Mac. Any other file is copied to `~/Topwork` in the guest
   and the copy is opened; changes saved there stay in the guest. Folders outside shared

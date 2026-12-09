@@ -97,10 +97,12 @@ acceleration and macOS 27.
   can be set under "Shut down when no app is open"; the default is Never.
 - **Dock.** Each open app has a Dock icon marked with a penguin badge.
 - **Launchers.** "Add to Applications" creates a launcher application in
-  `~/Applications/Topwork`. Launchers are found by Spotlight and Launchpad and are offered
-  by the Finder under Open With for the file types of the app. A launcher belongs to
+  `~/Applications/Topwork`. Launchers are found by Spotlight and Launchpad. A launcher belongs to
   one virtual machine and carries its name, for example "Text Editor (work)"; opening it
   starts that virtual machine.
+- **Open With.** While a virtual machine runs, the Finder offers its Linux apps under
+  Open With for the file types of each app, and the file is opened in that virtual
+  machine. The apps of a stopped virtual machine are absent from Open With.
 - **Keyboard.** The keyboard layout of the Mac is applied to Linux apps, including
   after a change of input source. In the desktop window, the keyboard setting of Ubuntu
   applies instead.

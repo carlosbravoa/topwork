@@ -371,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillTerminate(_ notification: Notification) {
         linuxApps?.endLaunchers()
         if let instance = try? Instance.load(name: instanceName) {
+            ProgramStore.setOpenWith(instance, on: false)
             try? FileManager.default.removeItem(at: instance.desktopShownURL)
             try? FileManager.default.removeItem(at: instance.readyURL)
         }
@@ -510,7 +511,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         controller.show()
         NSApp.activate(ignoringOtherApps: true)
         // Launchers made by an earlier version, or from another place of this app.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { ProgramStore.refreshLaunchers() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            ProgramStore.refreshLaunchers()
+            ProgramStore.clearOpenWithOfStopped()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

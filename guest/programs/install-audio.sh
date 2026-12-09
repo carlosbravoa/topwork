@@ -34,7 +34,7 @@ monitor.alsa.rules = [
   {
     matches = [ { node.name = "~alsa_input.pci.*" } ]
     actions = { update-props = {
-      api.alsa.period-size = 1024, api.alsa.headroom = 2048,
+      api.alsa.period-size = 1024, api.alsa.headroom = 0,
       node.group = "topwork-capture", priority.driver = 100
     } }
   }
@@ -57,7 +57,7 @@ table.insert(alsa_monitor.rules, {
 table.insert(alsa_monitor.rules, {
   matches = { { { "node.name", "matches", "alsa_input.pci*" } } },
   apply_properties = {
-    ["api.alsa.period-size"] = 1024, ["api.alsa.headroom"] = 2048,
+    ["api.alsa.period-size"] = 1024, ["api.alsa.headroom"] = 0,
     ["node.group"] = "topwork-capture", ["priority.driver"] = 100,
   },
 })

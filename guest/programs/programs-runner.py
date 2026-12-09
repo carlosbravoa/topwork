@@ -261,6 +261,26 @@ def snap_shims():
 
 
 PORTAL_UNITS = ("xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service")
+# Settings with which a desktop entry sends its program to an X server.
+X11_SETTINGS = ("GDK_BACKEND=x11", "QT_QPA_PLATFORM=xcb", "SDL_VIDEODRIVER=x11", "CLUTTER_BACKEND=x11")
+
+
+def without_x11(command):
+    """The command without a leading `env` that selects X11 (Audacity: `env GDK_BACKEND=x11
+    audacity`). A Mac window is a Wayland window and there is no X server: the program
+    would end at once."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    if len(words) < 3 or words[0] != "env" or not any(word in X11_SETTINGS for word in words[1:]):
+        return command
+    rest = [word for word in words[1:] if word not in X11_SETTINGS]
+    if rest and "=" in rest[0] and not rest[0].startswith("-"):
+        rest.insert(0, "env")
+    return shlex.join(rest) if rest else command
+
+
 PORTAL_ENVIRONMENT = ("WAYLAND_DISPLAY", "GDK_BACKEND")
 lent_display = None
 lent_lock = threading.Lock()
@@ -689,7 +709,8 @@ def serve(connection, number):
                 helpers.append(subprocess.Popen(
                     [sys.executable, os.path.join(HERE, "programs-notify.py")], env=environment))
         command = [
-            WDCOMP, "--ipc", *gpu, "--scale", words[1], "--socket", socket_name, "--", "sh", "-c", words[2],
+            WDCOMP, "--ipc", *gpu, "--scale", words[1], "--socket", socket_name, "--",
+            "sh", "-c", without_x11(words[2]),
         ]
         print(f"starting: {words[2]}", flush=True)
         # fd 3 survives the exec because dup2 clears close-on-exec on the copy.

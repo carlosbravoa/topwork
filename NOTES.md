@@ -1193,6 +1193,12 @@ matches an Ubuntu session.
 
 - **Program names.** The list shows the name of the desktop entry: the snap `snap-store`
   is listed as "App Center".
+- **Apps set to X11.** A desktop entry may select X11 (`Exec=env GDK_BACKEND=x11 audacity
+  %F`). The compositor of a Mac window has no X server (no Xwayland), so such a program
+  ended with status 1; in the desktop it ran through the Xwayland of GNOME. The runner
+  removes `GDK_BACKEND=x11`, `QT_QPA_PLATFORM=xcb`, `SDL_VIDEODRIVER=x11` and
+  `CLUTTER_BACKEND=x11` from a leading `env` of the command (`without_x11`). A program
+  that works only with X11 does not open as a Mac window.
 - **Notifications in front.** macOS shows no banner for the application in front unless
   the delegate of `UNUserNotificationCenter` asks for it (`willPresent`).
   `NotificationPresenter` asks for banner, list and sound: a Linux window that sends a

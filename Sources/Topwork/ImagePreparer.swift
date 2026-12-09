@@ -163,6 +163,8 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@PROGRAMS_INSTALL_USER_B64@@", with: try programsBase64("install.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_AUDIO_B64@@", with: try programsBase64("install-audio.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_AUTH_INSTALL_B64@@", with: try programsBase64("install-auth.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_AUTH_B64@@", with: try programsBase64("programs-auth.py"))
             .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("programs-runner.py"))
             .replacingOccurrences(
                 of: "@@PROGRAMS_KEYRING_B64@@", with: try programsBase64("programs-keyring.py"))

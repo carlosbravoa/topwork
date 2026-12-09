@@ -34,7 +34,7 @@ if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ] || ! [ -x "$dest/wdcomp" ]; then
 fi
 
 mkdir -p "$dest"
-for file in install-base.sh install.sh install-audio.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
+for file in install-base.sh install.sh install-audio.sh install-auth.sh programs-runner.py programs-notify.py programs-keyring.py programs-auth.py wdcomp-gpu.patch; do
     if [ "$here" != "$dest" ] && [ -e "$here/$file" ]; then
         install -m 644 "$here/$file" "$dest/$file"
     fi
@@ -42,28 +42,8 @@ done
 
 sh "$here/install-audio.sh"
 
-# Authorisation requests of programs (polkit), for example the installation of a snap from
-# App Center. The prompt for them belongs to the desktop session; while the desktop is not
-# shown there is no place for it, and the request was refused or waited on a hidden
-# desktop. The account has sudo without a password, so the rule grants nothing new: it
-# answers yes for members of the sudo group while the login screen is stopped or the guest
-# agent marks the desktop as hidden. With the desktop shown, Ubuntu prompts as usual.
-mkdir -p /etc/polkit-1/rules.d
-cat > /etc/polkit-1/rules.d/49-topwork-programs.rules <<'RULES'
-polkit.addRule(function(action, subject) {
-    if (!subject.isInGroup("sudo")) return polkit.Result.NOT_HANDLED;
-    try {
-        polkit.spawn(["/usr/bin/test", "-e", "/run/topwork-agent/programs-only"]);
-        return polkit.Result.YES;
-    } catch (error) {}
-    try {
-        polkit.spawn(["/usr/bin/systemctl", "is-active", "--quiet", "display-manager.service"]);
-    } catch (error) {
-        return polkit.Result.YES;
-    }
-    return polkit.Result.NOT_HANDLED;
-});
-RULES
+# The session and PAM service for the authentication agent (programs-auth.py).
+sh "$here/install-auth.sh"
 
 cat > /etc/systemd/user/topwork-apps.service <<UNIT
 [Unit]

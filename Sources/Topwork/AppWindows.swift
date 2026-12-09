@@ -1443,6 +1443,9 @@ final class LinuxApps {
                 }
                 DispatchQueue.main.async {
                     connection.close()
+                    // Requests the runner still waits on are announced again at the next
+                    // connection; the others are gone with it.
+                    self?.authPrompt.closeAll()
                     // The runner was restarted, or the guest: try again.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.listenForEvents() }
                 }
@@ -1450,11 +1453,35 @@ final class LinuxApps {
         }
     }
 
+    private lazy var authPrompt = AuthPrompt(machine: instance.name)
+
+    private func answerAuthorisation(_ id: String, _ password: String?) {
+        var answer: [String: Any] = ["id": id]
+        if let password { answer["password"] = password }
+        guard let body = try? JSONSerialization.data(withJSONObject: answer) else { return }
+        log("Apps: authorisation \(password == nil ? "cancelled" : "answered")")
+        ask("auth \(body.count)", body: body) { _ in }
+    }
+
     private func take(event: [String: Any]) {
         if event["type"] as? String == "programs" {
             // A program was installed or removed in Ubuntu: the list is asked for again.
             log("Apps: the guest's programs changed")
             refreshPrograms()
+            return
+        }
+        if event["type"] as? String == "auth", let id = event["id"] as? String {
+            // A program asks for administrator rights: the dialogue of the Mac.
+            log("Apps: authorisation requested for “\(event["action"] as? String ?? "")”")
+            authPrompt.onAnswer = { [weak self] id, password in self?.answerAuthorisation(id, password) }
+            authPrompt.show(
+                id: id, message: event["message"] as? String ?? "", user: event["user"] as? String ?? "",
+                error: event["error"] as? String ?? "")
+            return
+        }
+        if event["type"] as? String == "auth-done", let id = event["id"] as? String {
+            log("Apps: authorisation request ended")
+            authPrompt.close(id: id)
             return
         }
         guard event["type"] as? String == "notification" else { return }
@@ -1638,6 +1665,13 @@ final class LinuxApps {
                 onHideDesktop?()
             } else if words.count == 3, words[0] == "pointer", let x = Double(words[1]), let y = Double(words[2]) {
                 onPointerTest?(x, y)
+            } else if words.count == 2, words[0] == "auth-answer" {
+                // Test aid: answers the authorisation dialogue with the content of a file.
+                let password = (try? String(contentsOfFile: words[1], encoding: .utf8))?
+                    .trimmingCharacters(in: .newlines)
+                authPrompt.answerOpenDialogue(with: password)
+            } else if words.first == "auth-cancel" {
+                authPrompt.answerOpenDialogue(with: nil)
             } else if words.first == "usb" {
                 // usb: lists the Mac's USB devices in the log; usb <name>: attaches or detaches one.
                 onUSB?(words)
@@ -1657,6 +1691,15 @@ final class LinuxApps {
                     log("Apps: window on the Mac: \(type(of: window)) “\(window.title)” \(window.frame) visible \(window.isVisible)"
                         + " key \(window.isKeyWindow) responder \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")"
                         + " app active \(NSApp.isActive)")
+                    // The authorisation dialogue as a picture.
+                    if window is NSPanel, window.isVisible, window.title == "Authentication Required",
+                        let view = window.contentView,
+                        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                    {
+                        view.cacheDisplay(in: view.bounds, to: bitmap)
+                        try? bitmap.representation(using: .png, properties: [:])?
+                            .write(to: instance.directory.appendingPathComponent("auth-dialogue.png"))
+                    }
                 }
                 sessions.forEach { $0.dumpWindows() }
             } else {

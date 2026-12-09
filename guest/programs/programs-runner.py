@@ -28,6 +28,7 @@ FILES = os.path.expanduser("~/Topwork")
 
 # Connections of the host that asked for `events`: notifications go to all of them.
 listeners = []
+waiting_auth = {}
 listeners_lock = threading.Lock()
 WDCOMP = os.environ.get("WDCOMP", os.path.expanduser("~/wd/compositor/build/wdcomp"))
 
@@ -350,7 +351,7 @@ def take_file(connection, request):
 
 # The files of program support, as the app carries them in guest/programs.
 SUPPORT_FILES = (
-    "install-audio.sh", "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+    "install-audio.sh", "install-auth.sh", "install-base.sh", "install.sh", "programs-auth.py", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
     "wdcomp-gpu.patch")
 running_programs = 0
 running_lock = threading.Lock()
@@ -414,6 +415,29 @@ def update_support(connection, request):
     return "ok"
 
 
+def pass_auth_answer(connection, request):
+    """`auth <size>` and then a JSON object: the host's answer to an authorisation request,
+    for programs-auth.py."""
+    try:
+        left = int(request.split(" ", 1)[1])
+    except (IndexError, ValueError):
+        return "error request"
+    data = b""
+    while left > 0:
+        chunk = connection.recv(min(left, 65536))
+        if not chunk:
+            return "error incomplete"
+        data += chunk
+        left -= len(chunk)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(os.path.join(RUNTIME, "topwork-apps-auth"))
+            client.sendall(data)
+    except OSError as error:
+        return f"error {error}"
+    return "ok"
+
+
 def pass_events():
     """Takes lines from programs-notify.py and writes them to every host connection that listens."""
     try:
@@ -435,9 +459,15 @@ def pass_events():
                 data += chunk
         for line in data.splitlines():
             try:
-                json.loads(line)
+                event = json.loads(line)
             except ValueError:
                 continue
+            # An authorisation request waits for its answer: a host that connects later
+            # (the app was restarted, or this service was) is told about it then.
+            if isinstance(event, dict) and event.get("type") == "auth":
+                waiting_auth[event.get("id")] = line
+            elif isinstance(event, dict) and event.get("type") == "auth-done":
+                waiting_auth.pop(event.get("id"), None)
             with listeners_lock:
                 for listener in list(listeners):
                     try:
@@ -504,10 +534,18 @@ def serve(connection, number):
         if request.startswith("update "):
             connection.sendall(update_support(connection, request).encode())
             return
+        if request.startswith("auth "):
+            connection.sendall(pass_auth_answer(connection, request).encode())
+            return
         if request == "events":
             # Kept open: notifications are written to it until the host goes away.
             with listeners_lock:
                 listeners.append(connection)
+                for line in list(waiting_auth.values()):
+                    try:
+                        connection.sendall(line + b"\n")
+                    except OSError:
+                        pass
             try:
                 while connection.recv(64):
                     pass
@@ -598,6 +636,8 @@ def main():
     if os.path.exists(os.path.join(RUNTIME, "bus")):
         environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUNTIME}/bus")
         subprocess.Popen([sys.executable, os.path.join(HERE, "programs-notify.py")], env=environment)
+    # Authorisation prompts of programs (polkit), shown on the Mac.
+    subprocess.Popen([sys.executable, os.path.join(HERE, "programs-auth.py")])
     number = 0
     while True:
         connection, peer = listener.accept()

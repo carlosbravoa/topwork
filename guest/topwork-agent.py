@@ -31,7 +31,6 @@ FORWARD_PORT = 5001  # PortForwarder.guestPort in the host app
 RETRY_SECONDS = 2
 POWEROFF_REQUEST = "/run/topwork-agent/poweroff"
 DESKTOP_REQUEST = "/run/topwork-agent/desktop"
-PROGRAMS_ONLY = "/run/topwork-agent/programs-only"
 
 
 def log(message):
@@ -90,16 +89,6 @@ def desktop(on):
     try:
         with open(DESKTOP_REQUEST + ("-on" if on else "-off"), "w"):
             pass
-        # Read by the polkit rule of program support: with the desktop hidden, there is
-        # no place for an authorisation prompt.
-        if on:
-            try:
-                os.unlink(PROGRAMS_ONLY)
-            except FileNotFoundError:
-                pass
-        else:
-            with open(PROGRAMS_ONLY, "w"):
-                pass
         log("login screen " + ("wanted" if on else "not needed") + " by the host")
         return "desktop ok"
     except OSError as error:

@@ -12,11 +12,20 @@ struct VMItem: Identifiable, Equatable {
     var pid: pid_t?
     /// Whether the running machine shows its desktop's window (or only its programs).
     var desktopShown = false
+    /// Whether Ubuntu answers: its programs can be opened.
+    var ready = false
+    /// "Stopped", "Starting…", "Running" or "Ready, desktop hidden".
+    var state: String {
+        guard isRunning else { return "Stopped" }
+        guard ready else { return "Starting…" }
+        return desktopShown ? "Running" : "Ready, desktop hidden"
+    }
     var id: String { instance.name }
     var isRunning: Bool { pid != nil }
 
     static func == (a: VMItem, b: VMItem) -> Bool {
         a.instance.name == b.instance.name && a.pid == b.pid && a.desktopShown == b.desktopShown
+            && a.ready == b.ready
             && a.instance.settings.summary == b.instance.settings.summary
             && a.instance.settings.sharedFolders == b.instance.settings.sharedFolders
             && a.instance.settings.sharing == b.instance.settings.sharing
@@ -143,13 +152,24 @@ final class ManagerModel: ObservableObject {
         draftGeneratePassword = false
     }
 
+    /// Whether the process of a running virtual machine noted that Ubuntu answers. A
+    /// process that has run for five minutes counts as ready: it may be of a version
+    /// that leaves no note.
+    static func isReady(_ instance: Instance) -> Bool {
+        let files = FileManager.default
+        if files.fileExists(atPath: instance.readyURL.path) { return true }
+        let started = (try? files.attributesOfItem(atPath: InstanceStore.pidURL(instance.name).path))?[.modificationDate] as? Date
+        return started.map { Date().timeIntervalSince($0) > 300 } ?? false
+    }
+
     func reload() {
         items = InstanceStore.names().compactMap { name in
             guard let instance = try? Instance.load(name: name) else { return nil }
             let pid = InstanceStore.runningPID(name)
             return VMItem(
                 instance: instance, pid: pid,
-                desktopShown: pid != nil && FileManager.default.fileExists(atPath: instance.desktopShownURL.path))
+                desktopShown: pid != nil && FileManager.default.fileExists(atPath: instance.desktopShownURL.path),
+                ready: pid != nil && ManagerModel.isReady(instance))
         }
         if selection == nil || !items.contains(where: { $0.id == selection }) {
             selection = items.first?.id
@@ -171,6 +191,8 @@ final class ManagerModel: ObservableObject {
             let shown = pid != nil
                 && FileManager.default.fileExists(atPath: items[index].instance.desktopShownURL.path)
             if items[index].desktopShown != shown { items[index].desktopShown = shown }
+            let ready = pid != nil && ManagerModel.isReady(items[index].instance)
+            if items[index].ready != ready { items[index].ready = ready }
             guard pid == nil, errorMessage == nil else { continue }
             // What the process of the virtual machine left when it ended on a fault.
             let instance = items[index].instance
@@ -413,7 +435,7 @@ private struct VMRow: View {
                 .frame(width: 9, height: 9)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.instance.name).font(.body.weight(.medium))
-                Text(item.isRunning ? "Running" : "Stopped")
+                Text(item.isRunning && item.ready ? "Running" : item.state)
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -434,8 +456,11 @@ private struct VMDetail: View {
                 HStack(alignment: .center, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(name).font(.title2.weight(.semibold))
-                        Text("\(settings.releaseTitle) · \(!item.isRunning ? "Stopped" : item.desktopShown ? "Running" : "Running, desktop hidden")")
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text("\(settings.releaseTitle) · \(item.state)")
+                                .foregroundStyle(.secondary)
+                            if item.isRunning && !item.ready { ProgressView().controlSize(.small) }
+                        }
                     }
                     Spacer()
                     if item.isRunning {

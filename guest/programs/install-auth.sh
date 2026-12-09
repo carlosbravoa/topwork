@@ -29,8 +29,11 @@ for unit in $(systemctl list-units --plain --no-legend 'topwork-apps-session@*' 
     session=$(loginctl list-sessions --no-legend | awk '{print $1}' | while read -r id; do
         [ "$(loginctl show-session "$id" -p Service --value 2>/dev/null)" = topwork-apps ] &&
             [ "$(loginctl show-session "$id" -p Type --value 2>/dev/null)" != tty ] && echo "$id"
+        # The status of the loop is the status of this assignment, and the script ends on
+        # an error: without `true`, a session of the current type ended the installation.
+        true
     done)
-    [ -n "$session" ] && systemctl restart "$unit"
+    if [ -n "$session" ]; then systemctl restart "$unit"; fi
 done
 # The rule that answered yes without a prompt while the desktop was hidden: replaced by
 # the agent.

@@ -164,6 +164,10 @@ struct Instance {
     var passwordURL: URL { directory.appendingPathComponent("guest-password") }
     /// There while the running machine shows its desktop's window; the manager reads it.
     var desktopShownURL: URL { directory.appendingPathComponent("desktop-shown") }
+    /// Written by the process of the virtual machine when Ubuntu answers: the list of
+    /// programs with GPU acceleration, the guest agent without. The manager shows
+    /// "Starting…" until then.
+    var readyURL: URL { directory.appendingPathComponent("ready") }
     /// Written by the process of the virtual machine when it stops on a fault; the manager
     /// shows the text and removes the file.
     var faultURL: URL { directory.appendingPathComponent("fault") }

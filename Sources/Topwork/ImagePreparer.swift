@@ -114,7 +114,7 @@ struct ImagePreparer {
     static let baseImageRefreshDays = 30
 
     /// The number goes up when what the base image holds changes. 2: program support. 3: keyring stand-in, no crash-dump reservation, compressed swap.
-    static let baseVersion = 4
+    static let baseVersion = 5
 
     /// The cloud image with the desktop installed and nothing personal on it. Installing
     /// takes 10 minutes or more, so it is done once per Ubuntu release and kept; every new
@@ -163,6 +163,8 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@PROGRAMS_INSTALL_USER_B64@@", with: try programsBase64("install.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_AUDIO_B64@@", with: try programsBase64("install-audio.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_DISPLAY_INSTALL_B64@@", with: try programsBase64("install-display.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_HOST_INSTALL_B64@@", with: try programsBase64("install-host.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_AUTH_INSTALL_B64@@", with: try programsBase64("install-auth.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_AUTH_B64@@", with: try programsBase64("programs-auth.py"))
             .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("programs-runner.py"))

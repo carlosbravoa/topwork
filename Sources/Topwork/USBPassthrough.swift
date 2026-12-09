@@ -52,6 +52,22 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         }
     }
 
+    /// Registers again after the process became an ordinary application.
+    ///
+    /// The accessory manager presents its requests on behalf of the application and is
+    /// documented for applications that appear in the Dock. A virtual machine that was
+    /// started without its desktop is an accessory application until Show Desktop; a
+    /// listener registered before that received no device.
+    func restart() {
+        guard registered else { return start() }
+        AAUSBAccessoryManager.shared.unregisterListener(self) { [weak self] in
+            DispatchQueue.main.async {
+                self?.registered = false
+                self?.start()
+            }
+        }
+    }
+
     // MARK: AAUSBAccessoryListener (arbitrary thread)
 
     func usbAccessoryDidConnect(_ usbAccessory: AAUSBAccessory) {

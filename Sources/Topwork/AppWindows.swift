@@ -761,6 +761,8 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     private let isPopup: Bool
     /// The size the program last drew at, in points; a resize to it is not sent back.
     private var drawnSize = NSSize.zero
+    /// The frame of the window when the user began to drag an edge.
+    private var liveResizeStart: NSRect?
     private var shown = false
 
     init(id: UInt32, session: LinuxAppSession, popupOf parent: LinuxSurface?, at origin: NSPoint) {
@@ -841,12 +843,10 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
         let size = picture.pointSize
         if size != drawnSize {
             drawnSize = size
-            if contentSize != size {
-                // Keep the top-left corner where it is, as a Linux window would.
-                let top = NSPoint(x: window.frame.minX, y: window.frame.maxY)
-                window.setContentSize(size)
-                if !isPopup || shown { window.setFrameTopLeftPoint(top) }
-            }
+            // While the user drags an edge, the Mac window has the size of the pointer and
+            // the frames of the program follow it. Giving the window the size of a frame
+            // that is behind moved the edges that are not dragged.
+            if contentSize != size, !window.inLiveResize { fit(to: size) }
             view.arrange()
         }
         if !shown {
@@ -933,6 +933,35 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     }
 
     // MARK: NSWindowDelegate
+
+    /// Gives the window the size of the program's frame. The corner opposite to the edges
+    /// that a resize moved stays in place; without a resize, the top-left corner.
+    private func fit(to size: NSSize) {
+        let before = window.frame
+        let movedLeft = liveResizeStart.map { abs($0.minX - before.minX) > 0.5 } ?? false
+        let movedBottom = liveResizeStart.map { abs($0.minY - before.minY) > 0.5 } ?? true
+        window.setContentSize(size)
+        guard !isPopup || shown else { return }
+        var origin = window.frame.origin
+        origin.x = movedLeft ? before.maxX - window.frame.width : before.minX
+        origin.y = movedBottom ? before.maxY - window.frame.height : before.minY
+        window.setFrameOrigin(origin)
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        liveResizeStart = window.frame
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        // The program may answer with another size than asked for (its smallest size, a
+        // grid of characters). Its last frame is waited for, then the window takes its size.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, !self.window.inLiveResize else { return }
+            if self.contentSize != self.drawnSize, self.drawnSize.width >= 1 { self.fit(to: self.drawnSize) }
+            self.liveResizeStart = nil
+            self.view.arrange()
+        }
+    }
 
     func windowDidResize(_ notification: Notification) {
         let size = contentSize
@@ -1338,6 +1367,7 @@ final class LinuxApps {
             guard let self, let answer, !answer.isEmpty,
                 let text = String(data: answer, encoding: .utf8)
             else { return }
+            try? "".write(to: self.instance.readyURL, atomically: true, encoding: .utf8)
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             var lines: [String] = []
             var icons: [(name: String, file: String)] = []
@@ -1410,8 +1440,8 @@ final class LinuxApps {
         next(0)
     }
 
-    /// Whether notifications of Linux programs go to the Mac. Not while the desktop's own
-    /// window shows them.
+    /// Whether notifications that the desktop session received go to the Mac. Not while
+    /// the desktop's own window shows them.
     var showsNotifications: () -> Bool = { true }
 
     /// Keeps a connection to the guest's runner on which it writes notifications, one JSON
@@ -1488,7 +1518,9 @@ final class LinuxApps {
         let app = event["app"] as? String ?? ""
         let title = event["title"] as? String ?? ""
         let body = event["body"] as? String ?? ""
-        guard showsNotifications() else {
+        // A notification that a desktop session received is shown by the desktop while its
+        // window is on screen. A program with its own bus reaches the Mac only.
+        guard event["desktop"] as? Bool != true || showsNotifications() else {
             log("Apps: notification from “\(app)” left to the desktop")
             return
         }
@@ -1696,6 +1728,16 @@ final class LinuxApps {
                         let view = window.contentView,
                         let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
                     {
+                        // On the colour of the window: the view itself has no background.
+                        if let context = NSGraphicsContext(bitmapImageRep: bitmap) {
+                            NSGraphicsContext.saveGraphicsState()
+                            NSGraphicsContext.current = context
+                            window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                                NSColor.windowBackgroundColor.setFill()
+                                NSRect(origin: .zero, size: bitmap.size).fill()
+                            }
+                            NSGraphicsContext.restoreGraphicsState()
+                        }
                         view.cacheDisplay(in: view.bounds, to: bitmap)
                         try? bitmap.representation(using: .png, properties: [:])?
                             .write(to: instance.directory.appendingPathComponent("auth-dialogue.png"))

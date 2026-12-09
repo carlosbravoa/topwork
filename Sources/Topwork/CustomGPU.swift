@@ -211,7 +211,10 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         let config = VZCustomVirtioDeviceConfiguration()
         config.deviceID = Self.virtioDeviceID
         config.pciClassID = 0x03  // display controller
-        config.pciSubclassID = 0x80  // other
+        // VGA compatible, not "other": Linux then marks the device as the boot display
+        // (`boot_vga`). GDM of Ubuntu 26.04 waits 10 seconds for a display with that mark
+        // before it starts the login screen, and GNOME Shell prefers it as its GPU.
+        config.pciSubclassID = 0x00
         config.virtioQueueCount = 2  // control, cursor
         if accelerated {
             config.optionalFeatures.subset0 |= 1  // VIRTIO_GPU_F_VIRGL
@@ -1164,7 +1167,56 @@ final class GuestDisplayLayers {
         view.layer?.addSublayer(pointerLayer)
     }
 
+    /// Called after each frame is shown, while set.
+    var onShown: (() -> Void)?
+
+    /// Whether the frame on screen is absent or mostly black: Ubuntu has not drawn its
+    /// login screen or desktop yet. A grid of points of the frame is read; the text of the
+    /// console and the boot logo light few of them.
+    var isBlank: Bool {
+        guard let contents = view?.layer?.contents else { return true }
+        let object = contents as CFTypeRef
+        let side = 12
+        if CFGetTypeID(object) == IOSurfaceGetTypeID() {
+            let surface = unsafeBitCast(object, to: IOSurfaceRef.self)
+            IOSurfaceLock(surface, .readOnly, nil)
+            defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+            let width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface)
+            let row = IOSurfaceGetBytesPerRow(surface)
+            guard width > 0, height > 0, IOSurfaceGetBytesPerElement(surface) == 4 else { return false }
+            let base = IOSurfaceGetBaseAddress(surface)
+            var lit = 0
+            for j in 0..<side {
+                for i in 0..<side {
+                    let x = (2 * i + 1) * width / (2 * side), y = (2 * j + 1) * height / (2 * side)
+                    let pixel = base.load(fromByteOffset: y * row + x * 4, as: UInt32.self)
+                    // Three colour bytes and one unused or alpha byte, in either order.
+                    let bytes = [pixel & 0xff, (pixel >> 8) & 0xff, (pixel >> 16) & 0xff, pixel >> 24]
+                    if bytes.filter({ $0 > 24 && $0 != 0xff }).count > 0 || bytes.filter({ $0 == 0xff }).count > 1 {
+                        lit += 1
+                    }
+                }
+            }
+            return lit < side * side / 2
+        }
+        guard CFGetTypeID(object) == CGImage.typeID else { return false }
+        let image = unsafeBitCast(object, to: CGImage.self)
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return false }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var lit = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) where pixels[index..<index + 3].contains(where: { $0 > 24 }) {
+            lit += 1
+        }
+        return lit < side * side / 2
+    }
+
     func show(_ contents: Any, width: Int, height: Int) {
+        defer { onShown?() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         view?.layer?.contents = contents

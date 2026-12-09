@@ -177,8 +177,10 @@ copy of the base image with its own cloud-init seed.
   reservation (`kdump-tools`) and adds compressed swap (`systemd-zram-generator`, half of
   the memory, zstd). Verified on 2026-12-09: both base images were built with version 3 and
   the regression suite passed on them.
-  Version 4, the current value, contains the sound rules and the authentication agent, and
-  on 24.04 the compressed swap, which version 3 lacked there.
+  Version 4 contains the sound rules and the authentication agent, and on 24.04 the
+  compressed swap, which version 3 lacked there. Version 5, the current value, contains the
+  view of the shared folders (`install-host.sh`) and the mark of the boot display
+  (`install-display.sh`).
 - After a base image is built, base images of the same release with a lower version number
   are deleted from the cache. Disks created from them are independent copies.
 - A second virtual machine created while the base image is being built waits for the
@@ -341,6 +343,27 @@ binding, input, frame presentation, resize and fault handling.
 - The device configuration space must keep its size:
   `updateDeviceSpecificConfiguration` throws when a later update is shorter than the one
   the device was created with.
+
+### Boot display mark and the login screen
+
+- GDM 50 (Ubuntu 26.04) waits up to 10 seconds for a "primary GPU" before it starts the
+  login screen (`udev_is_settled` in `gdm-local-display-factory.c`): a DRM card with a
+  platform parent, or a PCI parent whose `boot_vga` is 1. The journal then shows "It
+  appears that your system does not have a primary GPU! Proceeding with any GPU". This
+  was the black display of 10 to 14 seconds after the start and after Show Desktop.
+- Linux gives `boot_vga` to a VGA device whose memory access is enabled when the device
+  is found (`vga_is_boot_device`). The firmware of the framework leaves devices disabled,
+  so no device has the mark.
+- The GPU device of Topwork has the PCI class VGA compatible (`pciSubclassID` 0), so that
+  the attribute exists. `topwork-boot-display.service` (`install-display.sh`), ordered
+  before the display manager, mounts a file with the value 1 over the attribute.
+- Measured on 26.04: GNOME Shell of the login screen starts in the second in which GDM
+  starts (before: 11 s later) and logs "Boot VGA GPU /dev/dri/card1 selected as primary".
+  The login screen is drawn 6 s after the start of the virtual machine.
+- **Starting notice.** `VMWindow.awaitDesktop` shows "Starting the Ubuntu desktop…" with a
+  progress indicator while the frame of the device is absent or mostly black (fewer than
+  half of 144 sampled points lit; console text and the boot logo stay below that), at the
+  start and at Show Desktop. It ends with the first frame with content or after 3 minutes.
 
 ### Resize
 
@@ -751,6 +774,14 @@ framework of macOS 27.
 - Measured with a 256 MB file: 2.1 GB/s write, 3.8 GB/s read (`dd`, one run, the read
   probably cached).
 - `VMConfig.guestPath` translates a Mac path inside a shared folder to its guest path.
+- **`Host` in the home folder.** With several shared folders, `/mnt/host` is a folder made
+  up by the framework. Its answer to `statx` carries type, mode and inode only; GLib
+  reports "Numerical result out of range", and Files shows a link to it as broken
+  (finding 7 of the second test, with the Mac user folders). `topwork-host.service`
+  (`install-host.sh`) builds `/run/topwork-host` at each start: a folder with one link per
+  shared folder, or a link to `/mnt/host` when that is a single real folder (recognised
+  by a modification time other than 0). `~/Host` points to `/run/topwork-host`. Verified
+  on 26.04: `gio info` and `gio list` of `~/Host` succeed.
 - **Sharing setting.** `sharing` selects the content of the device: `none`, `folders` or
   `userFolders`. `Instance.shares` is the single source for the device configuration and
   for `guestPath`.
@@ -871,6 +902,15 @@ framework of macOS 27.
 
 Status: experimental, implemented up to the first attach, which requires a USB device and
 a person at the Mac.
+
+- **Application in the Dock.** `AAUSBAccessoryManager.h` states that the manager presents
+  its requests on behalf of the application and is to be used only from an application
+  that appears in the Dock. A virtual machine started without its desktop is an accessory
+  application. In the test of 2026-12-09 such a machine registered its listener, received
+  0 devices and no connection event (`lsusb` showed the virtual keyboard and digitizer
+  only). Since then the listener is registered when the process is in the Dock: at the
+  start with the desktop window, or at Show Desktop (`USBPassthrough.restart`). Untested
+  with a device.
 
 - **Setting.** `usbPassthrough` in `config.json`, default off. The USB controller and the
   USB menu exist only when it is on. The manager shows the toggle "USB pass-through
@@ -1137,8 +1177,12 @@ matches an Ubuntu session.
   logged in, used by snaps) it listens with `busctl monitor` to `Notify` and to
   `AddNotification` of GTK. Each notification is passed as a JSON line through a socket in
   the runtime directory to the runner, and on a kept connection (`events`) to the VM
-  helper, which posts a Mac notification (`UNUserNotificationCenter`). While the desktop
-  window is on screen, notifications are left to the desktop. Actions, icons and closing
+  helper, which posts a Mac notification (`UNUserNotificationCenter`). A notification
+  that a desktop session received carries `"desktop": true` and is left to the desktop
+  while the desktop window is on screen. A notification of a program with its own bus
+  always goes to the Mac: the desktop never receives it. (Until 2026-12-09 every
+  notification was dropped while the desktop window was on screen; `notify-send` in a
+  Linux terminal window then had no effect.) Actions, icons and closing
   from the other side are unimplemented.
 - **Sound.** With lingering, PipeWire of the user runs without a login and owns the virtio
   sound card; programs started by the runner find it through the runtime directory.
@@ -1154,6 +1198,12 @@ matches an Ubuntu session.
 - **Title bars.** GNOME programs draw their own. The Mac window has a transparent, empty
   title bar and hidden buttons, so that it keeps the shadow, corners and resize edges of
   macOS. Programs that expect the desktop to draw their title bar receive none.
+- **Resize by the user.** During a live resize the Mac window keeps the size of the
+  pointer and the frames of the program follow. Until 2026-12-09 each frame of an earlier
+  size set the window size with the top-left corner fixed, so a drag of the left or top
+  edge moved the window. After the resize the window takes the size of the last frame
+  (the program may refuse a size), with the corner opposite to the dragged edges fixed
+  (`LinuxSurface.fit`). The drag itself is untested by script.
 - **Transparency.** The windows are clear, so that the rounded corners that the program
   leaves transparent show what is behind.
 - **Key window.** `LinuxWindow.canBecomeKey` tests `styleMask.contains(.titled)`. A test
@@ -1280,8 +1330,9 @@ matches an Ubuntu session.
   together with the list of machines. A running machine without a list shows "Loading the
   list of programs…". A second click within 1.5 s is ignored.
 - The Dock menu of the manager (`applicationDockMenu`) has an Applications entry with the
-  programs of the machines, one submenu per machine when there are several, and a Show or
-  Hide Desktop entry per running machine.
+  programs of the running machines, one submenu per machine when there are several, and a
+  Show or Hide Desktop entry per running machine. Programs of stopped machines are opened
+  from the manager window.
 - **Start for a program.** `Topwork --apps <vm> open <command>` writes the request and
   starts a stopped machine with `--programs`: the desktop window stays hidden, and the
   runner is tried every 2 s for up to 3 minutes. The machine stays up after the last
@@ -1295,8 +1346,12 @@ matches an Ubuntu session.
   close button of the desktop window when the machine also shows programs or was started
   for them (`VMWindow.onCloseRequest`). On a machine used only as a desktop the close
   button shuts it down.
-- The manager reads the state from `<instance>/desktop-shown`. Its button reads "Show
-  Desktop" or "Hide Desktop" and the status line "Running, desktop hidden".
+- The manager reads the state from `<instance>/desktop-shown` and `<instance>/ready`.
+  Its button reads "Show Desktop" or "Hide Desktop". The status line reads "Starting…"
+  with a progress indicator until the VM helper writes `ready`, then "Running" or "Ready,
+  desktop hidden". `ready` is written when the runner answers the list of programs (with
+  GPU acceleration) or when the guest agent answers (without), and removed at the start
+  and at the end of the process. A process older than five minutes counts as ready.
 - The Dock icon of the VM helper takes the icon of the program whose window has the
   keyboard (not re-verified since launchers became the Dock icons).
 - The views are separate sets of windows: a program opened as a Mac window is absent from
@@ -1315,8 +1370,14 @@ matches an Ubuntu session.
 ### Installation and update of program support
 
 Program support is the set of files in `guest/programs`: `programs-runner.py`,
-`programs-notify.py`, `programs-keyring.py`, `install.sh`, `install-base.sh` and
-`wdcomp-gpu.patch`. In the app bundle they are in `Contents/Resources/guest/programs`,
+`programs-notify.py`, `programs-keyring.py`, `programs-auth.py`, `install.sh`,
+`install-base.sh`, `install-audio.sh`, `install-auth.sh`, `install-host.sh`,
+`install-display.sh` and `wdcomp-gpu.patch`. The scripts `install-*.sh` other than
+`install.sh` and `install-base.sh` configure the system as root and are also the way to
+update system files of a virtual machine from the app. A script that ends with an error
+ends the update: `install-auth.sh` did so from 2026-12-09 until its correction on the same
+day (a loop whose last test was false under `set -e`), whenever the session for
+authorisation prompts was running; the app logged "program support not updated (error )". In the app bundle they are in `Contents/Resources/guest/programs`,
 with `programs-setup.sh`, `guest-ssh.sh` and `guest-ip.sh` in
 `Contents/Resources/scripts`. Three mechanisms install or update it.
 

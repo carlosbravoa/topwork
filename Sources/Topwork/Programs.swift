@@ -249,7 +249,9 @@ enum ProgramStore {
             "CFBundleExecutable": "launch",
             "CFBundleIdentifier": identifier,
             "CFBundleName": program.name,
-            "CFBundleDisplayName": program.name,
+            // With the virtual machine: Open With of the Finder lists this name, and the
+            // same program may exist in several virtual machines.
+            "CFBundleDisplayName": directory == nil ? "\(program.name) (\(instance.name))" : program.name,
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0",
             "CFBundleInfoDictionaryVersion": "6.0",
@@ -301,7 +303,7 @@ enum ProgramStore {
 enum ProgramSupport {
     /// In the order of the runner's SUPPORT_FILES (guest/programs/programs-runner.py).
     static let files = [
-        "install-audio.sh", "install-auth.sh", "install-base.sh", "install.sh", "programs-auth.py", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+        "install-audio.sh", "install-auth.sh", "install-base.sh", "install-display.sh", "install-host.sh", "install.sh", "programs-auth.py", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
         "wdcomp-gpu.patch",
     ]
 

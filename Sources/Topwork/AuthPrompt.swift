@@ -35,18 +35,23 @@ final class AuthPrompt: NSObject, NSWindowDelegate {
         panel.identifier = NSUserInterfaceItemIdentifier(id)
         panel.delegate = self
 
-        let icon = NSImageView(image: NSImage(named: NSImage.cautionName) ?? NSImage())
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        let title = NSTextField(labelWithString: "Ubuntu (\(machine)) asks for authentication")
+        // The layout of a macOS password request: the icon of the app on the left; title,
+        // explanation and password field in a column; the buttons at the bottom right.
+        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        let title = NSTextField(wrappingLabelWithString: "Ubuntu on “\(machine)” requires authentication")
         title.font = .boldSystemFont(ofSize: 13)
         let text = NSTextField(wrappingLabelWithString: message)
-        text.preferredMaxLayoutWidth = 330
+        text.font = .systemFont(ofSize: 11)
+        text.textColor = .secondaryLabelColor
+        let label = NSTextField(labelWithString: "Password of \(user):")
+        label.alignment = .right
         let field = NSSecureTextField()
-        field.placeholderString = "Password of \(user) in Ubuntu"
         field.target = self
         field.action = #selector(submit(_:))
         field.identifier = NSUserInterfaceItemIdentifier(id)
-        let problem = NSTextField(labelWithString: error)
+        let problem = NSTextField(wrappingLabelWithString: error)
+        problem.font = .systemFont(ofSize: 11)
         problem.textColor = .systemRed
         problem.isHidden = error.isEmpty
 
@@ -56,33 +61,52 @@ final class AuthPrompt: NSObject, NSWindowDelegate {
         let accept = NSButton(title: "Authenticate", target: self, action: #selector(submit(_:)))
         accept.keyEquivalent = "\r"
         accept.identifier = NSUserInterfaceItemIdentifier(id)
-        let buttons = NSStackView(views: [NSView(), cancel, accept])
-        buttons.orientation = .horizontal
 
-        let column = NSStackView(views: [title, text, field, problem, buttons])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 10
-        let row = NSStackView(views: [icon, column])
-        row.orientation = .horizontal
-        row.alignment = .top
-        row.spacing = 14
-        row.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 16, right: 18)
-        row.translatesAutoresizingMaskIntoConstraints = false
-        panel.contentView = NSView()
-        panel.contentView?.addSubview(row)
-        if let content = panel.contentView {
-            NSLayoutConstraint.activate([
-                row.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                row.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                row.topAnchor.constraint(equalTo: content.topAnchor),
-                row.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-                field.widthAnchor.constraint(equalToConstant: 330),
-                buttons.widthAnchor.constraint(equalTo: field.widthAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 48),
-                icon.heightAnchor.constraint(equalToConstant: 48),
-            ])
+        let content = NSView()
+        panel.contentView = content
+        for view in [icon, title, text, label, field, problem, cancel, accept] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
         }
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let margin: CGFloat = 20
+        // The last row above the buttons: the field, or the message of a refused password.
+        let above = error.isEmpty ? field : problem
+        NSLayoutConstraint.activate([
+            content.widthAnchor.constraint(equalToConstant: 460),
+            icon.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: margin),
+            icon.topAnchor.constraint(equalTo: content.topAnchor, constant: margin),
+            icon.widthAnchor.constraint(equalToConstant: 64),
+            icon.heightAnchor.constraint(equalToConstant: 64),
+
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 16),
+            title.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
+            title.topAnchor.constraint(equalTo: content.topAnchor, constant: margin),
+            text.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            text.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            text.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8),
+
+            label.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            label.firstBaselineAnchor.constraint(equalTo: field.firstBaselineAnchor),
+            field.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
+            field.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+            field.topAnchor.constraint(equalTo: text.bottomAnchor, constant: 16),
+            field.topAnchor.constraint(greaterThanOrEqualTo: icon.bottomAnchor, constant: -22),
+            problem.leadingAnchor.constraint(equalTo: field.leadingAnchor),
+            problem.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            problem.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 6),
+
+            accept.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
+            accept.topAnchor.constraint(equalTo: above.bottomAnchor, constant: 20),
+            accept.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -margin),
+            accept.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            cancel.trailingAnchor.constraint(equalTo: accept.leadingAnchor, constant: -10),
+            cancel.firstBaselineAnchor.constraint(equalTo: accept.firstBaselineAnchor),
+            cancel.widthAnchor.constraint(greaterThanOrEqualToConstant: 84),
+        ])
+        content.layoutSubtreeIfNeeded()
+        panel.setContentSize(content.fittingSize)
         open[id] = Open(panel: panel, field: field)
         panel.center()
         NSApp.activate(ignoringOtherApps: true)

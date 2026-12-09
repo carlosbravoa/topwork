@@ -50,13 +50,14 @@ GTK_INTERFACE = """
 last = [None, 0.0]
 
 
-def forward(app, title, body, icon=""):
+def forward(app, title, body, icon="", desktop=False):
+    # `desktop`: a desktop session received the notification and shows it in its window.
     # A desktop's own service passes some on to itself; the same one twice in a row is one.
     now = time.monotonic()
     if last[0] == (app, title, body) and now - last[1] < 2:
         return
     last[0], last[1] = (app, title, body), now
-    line = json.dumps({"type": "notification", "app": app, "title": title, "body": body, "icon": icon})
+    line = json.dumps({"type": "notification", "app": app, "title": title, "body": body, "icon": icon, "desktop": desktop})
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.connect(EVENTS)
@@ -133,10 +134,10 @@ def listen():
             message = json.loads(line)
             data = message["payload"]["data"]
             if message.get("member") == "Notify":
-                forward(data[0], data[3], data[4], data[2])
+                forward(data[0], data[3], data[4], data[2], desktop=True)
             elif message.get("member") == "AddNotification":
                 fields = {key: value.get("data") for key, value in data[2].items()}
-                forward(data[0], str(fields.get("title", "")), str(fields.get("body", "")))
+                forward(data[0], str(fields.get("title", "")), str(fields.get("body", "")), desktop=True)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             continue
 

@@ -19,6 +19,10 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
 
     private let vmView = VZVirtualMachineView()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    /// Shown over the black display while Ubuntu starts its login screen or desktop.
+    private let startingView = NSStackView()
+    private var startingTimeout: Timer?
+    private var startingChecked = Date.distantPast
     private var vm: VZVirtualMachine?
     /// USB pass-through of the running machine (`USBPassthrough`, macOS 27 with the entitlement).
     private(set) var usb: AnyObject?
@@ -157,6 +161,25 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         frameView.isHidden = true
         gpu.onGuestActive = { [weak frameView] in frameView?.isHidden = false }
         let layers = GuestDisplayLayers(view: frameView)
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.appearance = NSAppearance(named: .darkAqua)
+        spinner.startAnimation(nil)
+        let label = NSTextField(labelWithString: "Starting the Ubuntu desktop…")
+        label.font = .systemFont(ofSize: 15)
+        label.textColor = NSColor(white: 0.75, alpha: 1)
+        startingView.orientation = .vertical
+        startingView.spacing = 14
+        startingView.addArrangedSubview(spinner)
+        startingView.addArrangedSubview(label)
+        startingView.translatesAutoresizingMaskIntoConstraints = false
+        startingView.isHidden = true
+        content.addSubview(startingView, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([
+            startingView.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            startingView.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+        ])
         customDisplayLayers = layers
         gpu.onFrame = { layers.show($0, width: $1, height: $2) }
         gpu.onPointer = { layers.showPointer($0, x: $1, y: $2) }
@@ -288,6 +311,36 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         window.orderOut(nil)
     }
 
+    /// Shows the notice "Starting the Ubuntu desktop…" while the display of Ubuntu is black:
+    /// after the start of the virtual machine and after the login screen was started for
+    /// a desktop window that was hidden. The notice ends with the first frame that has
+    /// content, or after three minutes.
+    func awaitDesktop() {
+        guard #available(macOS 27.0, *), let layers = customDisplayLayers as? GuestDisplayLayers,
+            isRunning, layers.isBlank
+        else { return }
+        if startingView.isHidden { log("Desktop window: the display is black, showing the starting notice") }
+        startingView.isHidden = false
+        layers.onShown = { [weak self, weak layers] in
+            // A grid of points is read at most five times a second.
+            guard let self, let layers, Date().timeIntervalSince(self.startingChecked) > 0.2 else { return }
+            self.startingChecked = Date()
+            if !layers.isBlank { self.endAwaitingDesktop() }
+        }
+        startingTimeout?.invalidate()
+        startingTimeout = Timer.scheduledTimer(withTimeInterval: 180, repeats: false) { [weak self] _ in
+            self?.endAwaitingDesktop()
+        }
+    }
+
+    private func endAwaitingDesktop() {
+        startingTimeout?.invalidate()
+        startingTimeout = nil
+        if !startingView.isHidden { log("Desktop window: starting notice ended") }
+        startingView.isHidden = true
+        if #available(macOS 27.0, *) { (customDisplayLayers as? GuestDisplayLayers)?.onShown = nil }
+    }
+
     func setStatus(_ text: String) {
         statusLabel.stringValue = text
     }
@@ -315,8 +368,9 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
             let passthrough = USBPassthrough(vm: vm)
             usb = passthrough
             // From the start, not from the first use of the menu: macOS offers a device to
-            // the apps that listen when it is connected.
-            passthrough.start()
+            // the apps that listen when it is connected. Only as an application in the
+            // Dock; without the desktop, Show Desktop registers (see `restart`).
+            if NSApp.activationPolicy() == .regular { passthrough.start() }
         }
 
         setStatus("Starting the virtual machine…")
@@ -327,6 +381,7 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
                 log("VM started")
                 self.statusLabel.isHidden = true
                 self.vmView.isHidden = false
+                if self.isOnScreen { self.awaitDesktop() }
                 self.window.makeFirstResponder(self.vmView)
                 self.matchDisplayToViewInPoints()
                 self.guestChannel.attach(to: vm)

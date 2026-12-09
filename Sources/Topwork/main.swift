@@ -79,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 try? "\(getpid())\n".write(
                     to: InstanceStore.pidURL(instanceName), atomically: true, encoding: .utf8)
                 ownsPIDFile = true
+                try? FileManager.default.removeItem(at: instance.readyURL)
                 let window = vmWindow!
                 try await ImagePreparer(instance: instance) { text in
                     log(text)
@@ -170,6 +171,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                             copy: { gpu.copyResource($0, crop: $1, into: $2, completion: $3) })
                     }
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
+                    // Ready for the manager: with programs in Mac windows when their list
+                    // was answered, otherwise when the guest agent answers.
+                    if !instance.settings.customGPUIsAccelerated {
+                        self.vmWindow.guestChannel.onPong = {
+                            try? "".write(to: instance.readyURL, atomically: true, encoding: .utf8)
+                        }
+                    }
                     apps.onShowDesktop = { [weak self] in self?.showDesktop() }
                     apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
                     apps.onPointerTest = { [weak self] x, y in self?.vmWindow.testPointer(x, y) }
@@ -284,10 +292,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// either way; this shows or puts away its window, and with it this process's place
     /// in the Dock.
     private func showDesktop() {
+        let wasProgramsOnly = programsOnly
         programsOnly = false
         NSApp.setActivationPolicy(.regular)
         NSApp.applicationIconImage = Self.desktopDockIcon
         vmWindow.show()
+        vmWindow.awaitDesktop()
+        if #available(macOS 27.0, *), wasProgramsOnly { (vmWindow.usb as? USBPassthrough)?.restart() }
         NSApp.activate(ignoringOtherApps: true)
         noteDesktop()
     }
@@ -361,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         linuxApps?.endLaunchers()
         if let instance = try? Instance.load(name: instanceName) {
             try? FileManager.default.removeItem(at: instance.desktopShownURL)
+            try? FileManager.default.removeItem(at: instance.readyURL)
         }
         portForwarder?.stop()
         if ownsPIDFile { try? FileManager.default.removeItem(at: InstanceStore.pidURL(instanceName)) }
@@ -541,13 +553,15 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The menu of Topwork's icon in the Dock (right click, or click and hold): the Linux
-    /// programs of the virtual machines, to open one without the manager's window. With
+    /// programs of the running virtual machines, to open one without the manager's window. With
     /// one machine they are listed directly; with several, under each machine's name.
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let model = controller.model
         model.reload()
         let machines = model.items.compactMap { item -> (VMItem, [LinuxProgram])? in
-            guard item.instance.settings.customGPUIsAccelerated else { return nil }
+            // Of the running virtual machines; the manager's window lists the programs of
+            // the stopped ones.
+            guard item.isRunning, item.instance.settings.customGPUIsAccelerated else { return nil }
             let programs = ProgramStore.load(item.instance)
             return programs.isEmpty ? nil : (item, programs)
         }

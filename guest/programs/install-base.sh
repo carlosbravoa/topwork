@@ -34,7 +34,7 @@ if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ] || ! [ -x "$dest/wdcomp" ]; then
 fi
 
 mkdir -p "$dest"
-for file in install-base.sh install.sh install-audio.sh install-auth.sh programs-runner.py programs-notify.py programs-keyring.py programs-auth.py wdcomp-gpu.patch; do
+for file in install-base.sh install.sh install-audio.sh install-auth.sh install-display.sh install-host.sh programs-runner.py programs-notify.py programs-keyring.py programs-auth.py wdcomp-gpu.patch; do
     if [ "$here" != "$dest" ] && [ -e "$here/$file" ]; then
         install -m 644 "$here/$file" "$dest/$file"
     fi
@@ -44,6 +44,10 @@ sh "$here/install-audio.sh"
 
 # The session and PAM service for the authentication agent (programs-auth.py).
 sh "$here/install-auth.sh"
+# An earlier runner installs only the files it knows; the app then updates a second time.
+for script in install-host.sh install-display.sh; do
+    if [ -f "$here/$script" ]; then sh "$here/$script"; fi
+done
 
 cat > /etc/systemd/user/topwork-apps.service <<UNIT
 [Unit]

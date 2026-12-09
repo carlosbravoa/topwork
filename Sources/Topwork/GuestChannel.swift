@@ -23,6 +23,8 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
 
     /// Whether the desktop's window is shown. The agent is told at once and whenever it
     /// connects; while only programs are used, the guest stops its login screen.
+    /// Called at each answer of the guest agent to a ping.
+    var onPong: (() -> Void)?
     var desktopWanted: Bool? {
         didSet { if desktopWanted != oldValue { sendDesktop() } }
     }
@@ -135,6 +137,7 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
             let elapsed = pingSentAt.map { String(format: " (%.1f ms)", Date().timeIntervalSince($0) * 1000) }
             log("Guest channel: received pong\(elapsed ?? "")")
             pingSentAt = nil
+            onPong?()
         case "halting":
             log("Guest channel: the guest is powering off")
             onHalting?()

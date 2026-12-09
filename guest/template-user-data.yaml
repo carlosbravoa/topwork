@@ -20,6 +20,12 @@ write_files:
   - path: /usr/local/lib/topwork-apps/install-audio.sh
     encoding: b64
     content: @@PROGRAMS_AUDIO_B64@@
+  - path: /usr/local/lib/topwork-apps/install-display.sh
+    encoding: b64
+    content: @@PROGRAMS_DISPLAY_INSTALL_B64@@
+  - path: /usr/local/lib/topwork-apps/install-host.sh
+    encoding: b64
+    content: @@PROGRAMS_HOST_INSTALL_B64@@
   - path: /usr/local/lib/topwork-apps/install-auth.sh
     encoding: b64
     content: @@PROGRAMS_AUTH_INSTALL_B64@@

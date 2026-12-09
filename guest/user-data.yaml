@@ -96,7 +96,7 @@ runcmd:
   # its wait-online unit holds every boot for two minutes until it times out.
   - systemctl disable systemd-networkd-wait-online.service
   # A shortcut to the folders shared by the host, in the user's home.
-  - ln -sfn /mnt/host /home/ubuntu/Host && chown -h ubuntu:ubuntu /home/ubuntu/Host
+  - ln -sfn "$([ -e /run/topwork-host ] && echo /run/topwork-host || echo /mnt/host)" /home/ubuntu/Host && chown -h ubuntu:ubuntu /home/ubuntu/Host
   # With GPU acceleration the display is the app's own GPU device, the second card. The
   # first card is still there because the host needs it for input, and must stay unused.
   - |

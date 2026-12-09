@@ -47,7 +47,7 @@ are running. The functions of the manager are listed below.
 | Function | Description |
 | --- | --- |
 | New (+) | Name, Ubuntu release, password, CPUs, memory, disk size, Retina display, GPU acceleration, Vulkan and the sharing with the Mac are selected. |
-| Start, Start Without Desktop, Shut Down | Start Without Desktop starts the virtual machine for its programs only. A shutdown is requested from Ubuntu. If Ubuntu has not stopped after 90 seconds, the virtual machine is stopped by force. |
+| Start, Start Without Desktop, Shut Down | Start Without Desktop starts the virtual machine for its programs only. The status reads "Starting…" until Ubuntu answers, then "Running" or "Ready, desktop hidden". A shutdown is requested from Ubuntu. If Ubuntu has not stopped after 90 seconds, the virtual machine is stopped by force. |
 | Show Desktop, Hide Desktop | The desktop window of a running virtual machine is shown or hidden. With the desktop hidden, the virtual machine remains available for Linux programs. |
 | Programs | The Linux programs of the virtual machine are listed and opened. See [Linux programs as Mac windows](#linux-programs-as-mac-windows). |
 | Resources | CPUs, memory and disk size. Changes are applied at the next start. The disk can only be enlarged. |
@@ -90,13 +90,15 @@ acceleration and macOS 27.
 ### Use
 
 - **Opening a program.** Programs are opened from the Programs list of the manager, from
-  the Dock menu of Topwork, or from a launcher. A stopped virtual machine is started
+  the Dock menu of Topwork (programs of the running virtual machines), or from a launcher. A stopped virtual machine is started
   without its desktop window and is kept running for subsequent programs. An idle timeout
   can be set under "Shut down when no program is open"; the default is Never.
 - **Dock.** Each open program has a Dock icon marked with a penguin badge.
 - **Launchers.** "Add to Applications" creates a launcher application in
   `~/Applications/Topwork`. Launchers are found by Spotlight and Launchpad and are offered
-  by the Finder under Open With for the file types of the program.
+  by the Finder under Open With for the file types of the program. A launcher belongs to
+  one virtual machine and carries its name, for example "Text Editor (work)"; opening it
+  starts that virtual machine.
 - **Keyboard.** The keyboard layout of the Mac is applied to Linux programs, including
   after a change of input source. In the desktop window, the keyboard setting of Ubuntu
   applies instead.

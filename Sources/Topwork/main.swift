@@ -181,8 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     self.noteDesktop()
                     apps.watchRequests()
                     // Keeps the manager's list of this machine's programs current.
-                    apps.refreshPrograms(patience: 180)
-                    apps.updateProgramSupport(patience: 180)
+                    // Patience: the first start of a new virtual machine takes minutes on 24.04.
+                    apps.refreshPrograms(patience: 900)
+                    apps.updateProgramSupport(patience: 900)
                     apps.showsNotifications = { [weak self] in self?.vmWindow.isOnScreen != true }
                     apps.listenForEvents()
                     self.watchIdle(apps)

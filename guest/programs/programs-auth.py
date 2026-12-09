@@ -203,15 +203,17 @@ def session_for_prompts():
     subprocess.run(["sudo", "-n", "systemctl", "start", unit], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(20):
-        pid = subprocess.run(
-            ["systemctl", "show", unit, "-p", "MainPID", "--value"],
-            capture_output=True, text=True, check=False).stdout.strip()
+        # The session whose PAM service is the unit's. (The columns of `list-sessions`
+        # differ between systemd versions.)
         sessions = subprocess.run(
-            ["loginctl", "list-sessions", "--no-legend"], capture_output=True, text=True, check=False).stdout
-        for line in sessions.splitlines():
-            fields = line.split()
-            if pid not in ("", "0") and len(fields) >= 5 and fields[4] == pid:
-                return fields[0]
+            ["loginctl", "show-user", USER, "-p", "Sessions", "--value"],
+            capture_output=True, text=True, check=False).stdout.split()
+        for session in sessions:
+            service = subprocess.run(
+                ["loginctl", "show-session", session, "-p", "Service", "--value"],
+                capture_output=True, text=True, check=False).stdout.strip()
+            if service == "topwork-apps":
+                return session
         time.sleep(0.5)
     return None
 

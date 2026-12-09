@@ -270,7 +270,7 @@ All tests were performed on one Mac.
 5. Guest memory optimization: crash-dump reservation removed, desktop session started only
    on request, compressed swap.
 6. Rendering in a separate process, to contain faults of OpenGL on macOS.
-7. Contribution of the virglrenderer patches upstream.
+7. Contribution of the virglrenderer patches upstream, after the first stable release.
 
 ## Licence
 

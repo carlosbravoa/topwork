@@ -350,7 +350,7 @@ binding, input, frame presentation, resize and fault handling.
   login screen (`udev_is_settled` in `gdm-local-display-factory.c`): a DRM card with a
   platform parent, or a PCI parent whose `boot_vga` is 1. The journal then shows "It
   appears that your system does not have a primary GPU! Proceeding with any GPU". This
-  was the black display of 10 to 14 seconds after the start and after Show Desktop.
+  was the black display of 10 to 14 seconds after the start and after Switch to Full-desktop Mode.
 - Linux gives `boot_vga` to a VGA device whose memory access is enabled when the device
   is found (`vga_is_boot_device`). The firmware of the framework leaves devices disabled,
   so no device has the mark.
@@ -363,7 +363,7 @@ binding, input, frame presentation, resize and fault handling.
 - **Starting notice.** `VMWindow.awaitDesktop` shows "Starting the Ubuntu desktop…" with a
   progress indicator while the frame of the device is absent or mostly black (fewer than
   half of 144 sampled points lit; console text and the boot logo stay below that), at the
-  start and at Show Desktop. It ends with the first frame with content or after 3 minutes.
+  start and at Switch to Full-desktop Mode. It ends with the first frame with content or after 3 minutes.
 
 ### Resize
 
@@ -909,7 +909,7 @@ a person at the Mac.
   application. In the test of 2026-12-09 such a machine registered its listener, received
   0 devices and no connection event (`lsusb` showed the virtual keyboard and digitizer
   only). Since then the listener is registered when the process is in the Dock: at the
-  start with the desktop window, or at Show Desktop (`USBPassthrough.restart`). Untested
+  start with the desktop window, or at Switch to Full-desktop Mode (`USBPassthrough.restart`). Untested
   with a device.
 
 - **Setting.** `usbPassthrough` in `config.json`, default off. The USB controller and the
@@ -954,6 +954,13 @@ a person at the Mac.
   opened through its launcher and the USB device list was read.
 
 ## 12. Linux programs as Mac windows
+
+**Names in the interface.** Since 2026-12-09 the interface and the README name the two ways
+to use a virtual machine "Full-desktop mode" (the desktop window; apps may be open as Mac
+windows) and "Apps-only mode" (apps as Mac windows; no desktop window, earlier "Start
+Without Desktop" and "Hide Desktop"), and call Linux programs "apps". The name "Without
+Desktop" was read as a start without a graphical stack. The source code, the file names,
+the command-line switches (`--programs`) and this document keep "programs".
 
 Topwork offers two views of one virtual machine: the desktop in a window, and Linux
 programs as individual Mac windows. This section describes the second view. It covers the
@@ -1331,7 +1338,7 @@ matches an Ubuntu session.
   list of programs…". A second click within 1.5 s is ignored.
 - The Dock menu of the manager (`applicationDockMenu`) has an Applications entry with the
   programs of the running machines, one submenu per machine when there are several, and a
-  Show or Hide Desktop entry per running machine. Programs of stopped machines are opened
+  Show or Switch to Apps-only Mode entry per running machine. Programs of stopped machines are opened
   from the manager window.
 - **Start for a program.** `Topwork --apps <vm> open <command>` writes the request and
   starts a stopped machine with `--programs`: the desktop window stays hidden, and the
@@ -1342,12 +1349,12 @@ matches an Ubuntu session.
   started as a desktop. The setting is read every 20 s, so a change applies to a running
   machine. Verified with 1 minute.
 - **Switching.** `AppDelegate.showDesktop` and `hideDesktop` are triggered by the requests
-  `desktop` and `hidedesktop`, by "Hide Desktop" in the Virtual Machine menu, and by the
+  `desktop` and `hidedesktop`, by "Switch to Apps-only Mode" in the Virtual Machine menu, and by the
   close button of the desktop window when the machine also shows programs or was started
   for them (`VMWindow.onCloseRequest`). On a machine used only as a desktop the close
   button shuts it down.
 - The manager reads the state from `<instance>/desktop-shown` and `<instance>/ready`.
-  Its button reads "Show Desktop" or "Hide Desktop". The status line reads "Starting…"
+  Its button reads "Switch to Full-desktop Mode" or "Switch to Apps-only Mode". The status line reads "Starting…"
   with a progress indicator until the VM helper writes `ready`, then "Running" or "Ready,
   desktop hidden". `ready` is written when the runner answers the list of programs (with
   GPU acceleration) or when the guest agent answers (without), and removed at the start
@@ -1362,8 +1369,8 @@ matches an Ubuntu session.
   `desktop on` when it is shown. `topwork-desktop.service` then stops or starts
   `display-manager.service`; the login screen uses about 700 MB. A logged-in desktop
   session is never stopped. Verified on `mem26` (26.04) on 2026-12-09: the login screen
-  was inactive 6 s after a start for programs, active after Show Desktop (login screen
-  seen in a frame dump), and inactive again after Hide Desktop. Stopping with a logged-in
+  was inactive 6 s after a start for programs, active after Switch to Full-desktop Mode (login screen
+  seen in a frame dump), and inactive again after Switch to Apps-only Mode. Stopping with a logged-in
   session was not tested. Virtual machines created before this change keep the login
   screen running.
 
@@ -1386,7 +1393,7 @@ with `programs-setup.sh`, `guest-ssh.sh` and `guest-ip.sh` in
   packages, builds `wdcomp` from Finestra at the pinned commit with the patch, and enables
   `/etc/systemd/user/topwork-apps.service` for all users (`systemctl --global enable`).
   The unit has `ConditionGroup=render`.
-- **Set Up Programs.** The manager button and `Topwork --programs-setup <vm>` run
+- **Set Up Apps.** The manager button and `Topwork --programs-setup <vm>` run
   `scripts/programs-setup.sh`, which copies the files to the guest over SSH and runs
   `install.sh`: build tools, the Finestra clone, the user added to `render`, and the
   runner as a service of the user in `~/.config/systemd/user` with lingering. It requires
@@ -1464,7 +1471,7 @@ Unverified:
 - `es2gears_wayland` (libdecor) draws only a strip 43 pixels high on both paths.
 - The requirements of a guest without any GNOME session are unexamined.
 - The runner in a virtual machine created from a base image without the update mechanism
-  stays as old as that base image until Set Up Programs is run.
+  stays as old as that base image until Set Up Apps is run.
 
 ## 13. Guest memory
 
@@ -1566,7 +1573,7 @@ command-line switches, request verbs, signals and environment variables.
 | `--create <name> [--release=<codename>] [--new-base] [--vulkan] [--password-stdin] [--sharing=none|folders|userFolders] [--read-only=<folder>] [shared folder]` | Creates and starts a virtual machine as the New sheet does with its default values |
 | `--forward <name> <ubuntu port> [mac port]` | Adds a forwarded port |
 | `--send <name> <file or folder>…` | Copies files into the Downloads folder of a running machine |
-| `--programs-setup <vm>` | Runs Set Up Programs |
+| `--programs-setup <vm>` | Runs Set Up Apps |
 | `--apps <vm> <verb> …` | Sends a request to the VM helper (next table) |
 | `--apps <vm> launchers` | Creates all launchers in `~/Applications/Topwork` |
 | `--apps <vm> start <program name>` | Opens a program as a click in the manager does |

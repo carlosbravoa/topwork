@@ -14,11 +14,11 @@ struct VMItem: Identifiable, Equatable {
     var desktopShown = false
     /// Whether Ubuntu answers: its programs can be opened.
     var ready = false
-    /// "Stopped", "Starting…", "Running" or "Ready, desktop hidden".
+    /// "Stopped", "Starting…", "Ready, Full-desktop mode" or "Ready, Apps-only mode".
     var state: String {
         guard isRunning else { return "Stopped" }
         guard ready else { return "Starting…" }
-        return desktopShown ? "Running" : "Ready, desktop hidden"
+        return desktopShown ? "Ready, Full-desktop mode" : "Ready, Apps-only mode"
     }
     var id: String { instance.name }
     var isRunning: Bool { pid != nil }
@@ -94,7 +94,7 @@ final class ManagerModel: ObservableObject {
             let problem = ProgramSetup.run(instance)
             DispatchQueue.main.async {
                 self.programsSetup.remove(name)
-                self.programsMessage[name] = problem.map { "Program support could not be set up. \($0)" }
+                self.programsMessage[name] = problem.map { "App support could not be set up. \($0)" }
             }
         }
     }
@@ -465,16 +465,24 @@ private struct VMDetail: View {
                     Spacer()
                     if item.isRunning {
                         // The desktop in a window, or only the programs: switched while it runs.
-                        Button(item.desktopShown ? "Hide Desktop" : "Show Desktop") { model.toggleDesktop(name) }
+                        Button(item.desktopShown ? "Switch to Apps-only Mode" : "Switch to Full-desktop Mode") { model.toggleDesktop(name) }
+                            .help(item.desktopShown
+                                ? "Closes the window of the Ubuntu desktop. Linux apps stay open as Mac windows."
+                                : "Opens the Ubuntu desktop in a window. Linux apps stay open as Mac windows.")
                         Button("Shut Down") { model.shutDown(name) }
                     } else {
                         if settings.customGPUIsMainDisplay {
-                            // For the programs in Mac windows only; the desktop is shown later
-                            // with Show Desktop.
-                            Button("Start Without Desktop") { model.start(name, programsOnly: true) }
+                            // The two modes of a virtual machine with Linux apps as Mac
+                            // windows. Without them there is one way to start.
+                            Button("Start in Apps-only Mode") { model.start(name, programsOnly: true) }
+                                .help("Linux apps open as Mac windows. The Ubuntu desktop runs when Full-desktop mode is switched on.")
+                            Button("Start in Full-desktop Mode") { model.start(name) }
+                                .buttonStyle(.borderedProminent)
+                                .help("The Ubuntu desktop opens in a window. Linux apps can also be opened as Mac windows.")
+                        } else {
+                            Button("Start") { model.start(name) }
+                                .buttonStyle(.borderedProminent)
                         }
-                        Button("Start") { model.start(name) }
-                            .buttonStyle(.borderedProminent)
                     }
                 }
             }

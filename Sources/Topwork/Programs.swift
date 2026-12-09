@@ -400,26 +400,26 @@ struct ProgramsSection: View {
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        Section("Programs") {
+        Section("Apps") {
             if programs.isEmpty {
                 if item.isRunning {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Loading the list of programs…")
+                        Text("Loading the list of apps…")
                     }
                     if model.programsSetup.contains(item.id) {
-                        Text("Setting up program support in Ubuntu. The first time this takes a few minutes.")
+                        Text("Setting up app support in Ubuntu. The first time this takes a few minutes.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                         HStack {
-                            Text(message ?? "Ubuntu is asked for it when it has started. If nothing appears after a minute, the virtual machine has no program support yet.")
+                            Text(message ?? "Ubuntu is asked for it when it has started. If nothing appears after a minute, the virtual machine has no app support yet.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer()
-                            Button("Set Up Programs") { model.setUpPrograms(item.id) }
+                            Button("Set Up Apps") { model.setUpPrograms(item.id) }
                         }
                     }
                 } else {
-                    Text("Start the virtual machine once to list its programs.")
+                    Text("Start the virtual machine once to list its apps.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } else {
@@ -443,7 +443,7 @@ struct ProgramsSection: View {
                     }
                 }
                 .padding(.vertical, 4)
-                Picker("Shut down when no program is open", selection: idleMinutes) {
+                Picker("Shut down when no app is open", selection: idleMinutes) {
                     Text("Never").tag(0)
                     Text("After 5 minutes").tag(5)
                     Text("After 15 minutes").tag(15)
@@ -451,7 +451,7 @@ struct ProgramsSection: View {
                     Text("After 1 hour").tag(60)
                 }
                 HStack {
-                    Text(message ?? "Each opens in its own Mac window. The virtual machine starts if it is stopped, without its desktop, and then keeps running so the next program opens at once.")
+                    Text(message ?? "Each opens in its own Mac window. A stopped virtual machine starts in Apps-only mode and then keeps running so the next app opens at once.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Add All to Applications") { addAllLaunchers() }

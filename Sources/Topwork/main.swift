@@ -414,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         main.addItem(submenu: app, title: "Topwork")
 
         let machine = NSMenu(title: "Virtual Machine")
-        machine.addItem(withTitle: "Hide Desktop", action: #selector(hideDesktopFromMenu(_:)), keyEquivalent: "")
+        machine.addItem(withTitle: "Switch to Apps-only Mode", action: #selector(hideDesktopFromMenu(_:)), keyEquivalent: "")
         machine.addItem(withTitle: "Pause", action: #selector(togglePause(_:)), keyEquivalent: "")
         machine.addItem(.separator())
         machine.addItem(withTitle: "Shut Down Guest", action: #selector(shutDown(_:)), keyEquivalent: "")
@@ -598,7 +598,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         for item in running {
             let shown = item.desktopShown
             let entry = NSMenuItem(
-                title: (shown ? "Hide Desktop" : "Show Desktop") + (running.count > 1 ? " of \(item.id)" : ""),
+                title: (shown ? "Switch to Apps-only Mode" : "Switch to Full-desktop Mode") + (running.count > 1 ? ": \(item.id)" : ""),
                 action: #selector(toggleDesktop(_:)), keyEquivalent: "")
             entry.target = self
             entry.representedObject = item.id
@@ -677,7 +677,7 @@ if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--programs-set
         FileHandle.standardError.write(Data((problem + "\n").utf8))
         exit(1)
     }
-    print("Program support is set up in \(instance.name).")
+    print("App support is set up in \(instance.name).")
     exit(0)
 }
 

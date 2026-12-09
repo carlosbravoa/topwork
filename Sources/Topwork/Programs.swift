@@ -301,7 +301,7 @@ enum ProgramStore {
 enum ProgramSupport {
     /// In the order of the runner's SUPPORT_FILES (guest/programs/programs-runner.py).
     static let files = [
-        "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+        "install-audio.sh", "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
         "wdcomp-gpu.patch",
     ]
 

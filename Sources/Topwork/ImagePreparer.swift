@@ -162,6 +162,7 @@ struct ImagePreparer {
                 of: "@@PROGRAMS_INSTALL_B64@@", with: try programsBase64("install-base.sh"))
             .replacingOccurrences(
                 of: "@@PROGRAMS_INSTALL_USER_B64@@", with: try programsBase64("install.sh"))
+            .replacingOccurrences(of: "@@PROGRAMS_AUDIO_B64@@", with: try programsBase64("install-audio.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("programs-runner.py"))
             .replacingOccurrences(
                 of: "@@PROGRAMS_KEYRING_B64@@", with: try programsBase64("programs-keyring.py"))
@@ -255,11 +256,7 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@SCALE_AUTOSTART_B64@@", with: try base64("topwork-scale.desktop"))
             .replacingOccurrences(
-                of: "@@AUDIO_RULE_B64@@", with: try base64("51-topwork-audio.lua"))
-            .replacingOccurrences(
                 of: "@@SCALE_UNIT_B64@@", with: try base64("topwork-scale.service"))
-            .replacingOccurrences(
-                of: "@@AUDIO_CONF_B64@@", with: try base64("51-topwork-audio.conf"))
             .replacingOccurrences(of: "@@DESKTOP_PATH_B64@@", with: try base64("topwork-desktop.path"))
             .replacingOccurrences(of: "@@DESKTOP_UNIT_B64@@", with: try base64("topwork-desktop.service"))
             .replacingOccurrences(of: "@@HALTING_B64@@", with: try base64("topwork-halting.py"))

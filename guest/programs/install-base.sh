@@ -34,11 +34,13 @@ if [ "$(cat "$stamp" 2>/dev/null)" != "$want" ] || ! [ -x "$dest/wdcomp" ]; then
 fi
 
 mkdir -p "$dest"
-for file in install-base.sh install.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
+for file in install-base.sh install.sh install-audio.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
     if [ "$here" != "$dest" ] && [ -e "$here/$file" ]; then
         install -m 644 "$here/$file" "$dest/$file"
     fi
 done
+
+sh "$here/install-audio.sh"
 
 cat > /etc/systemd/user/topwork-apps.service <<UNIT
 [Unit]

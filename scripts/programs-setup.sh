@@ -4,6 +4,6 @@
 set -eu
 name="${1:?usage: programs-setup.sh <vm name>}"
 root=$(cd "$(dirname "$0")/.." && pwd)
-tar -C "$root/guest/programs" --no-xattrs -cf - install.sh install-base.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch |
+tar -C "$root/guest/programs" --no-xattrs -cf - install.sh install-base.sh install-audio.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch |
     INSTANCE="$name" "$root/scripts/guest-ssh.sh" \
         'rm -rf /tmp/topwork-apps && mkdir /tmp/topwork-apps && tar -C /tmp/topwork-apps -xf - && sh /tmp/topwork-apps/install.sh'

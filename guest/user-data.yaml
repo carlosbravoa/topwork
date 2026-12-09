@@ -46,14 +46,6 @@ write_files:
   - path: /etc/systemd/user/topwork-scale.service
     encoding: b64
     content: @@SCALE_UNIT_B64@@
-  # Makes the microphone visible to PipeWire. See the files for why. WirePlumber 0.4
-  # (Ubuntu 24.04) reads the .lua file, 0.5 (Ubuntu 26.04) the .conf file.
-  - path: /etc/wireplumber/wireplumber.conf.d/51-topwork-audio.conf
-    encoding: b64
-    content: @@AUDIO_CONF_B64@@
-  - path: /etc/wireplumber/main.lua.d/51-topwork-audio.lua
-    encoding: b64
-    content: @@AUDIO_RULE_B64@@
   # Guest agent: the host's channel into Ubuntu, over vsock.
   - path: /usr/local/bin/topwork-agent
     permissions: "0755"

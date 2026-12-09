@@ -350,7 +350,7 @@ def take_file(connection, request):
 
 # The files of program support, as the app carries them in guest/programs.
 SUPPORT_FILES = (
-    "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+    "install-audio.sh", "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
     "wdcomp-gpu.patch")
 running_programs = 0
 running_lock = threading.Lock()

@@ -17,6 +17,9 @@ write_files:
   - path: /usr/local/lib/topwork-apps/install.sh
     encoding: b64
     content: @@PROGRAMS_INSTALL_USER_B64@@
+  - path: /usr/local/lib/topwork-apps/install-audio.sh
+    encoding: b64
+    content: @@PROGRAMS_AUDIO_B64@@
   - path: /usr/local/lib/topwork-apps/programs-runner.py
     encoding: b64
     content: @@PROGRAMS_RUNNER_B64@@

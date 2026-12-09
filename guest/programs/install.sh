@@ -41,9 +41,11 @@ if ! id -nG | tr ' ' '\n' | grep -qx render; then
     sudo usermod -aG render "$USER"
 fi
 
-for file in install-base.sh install.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
+for file in install-base.sh install.sh install-audio.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
     if [ "$here" != "$home" ] && [ -e "$here/$file" ]; then cp "$here/$file" "$home/$file"; fi
 done
+# Sound: rules for the virtual sound card, for the whole machine.
+sudo -n sh "$here/install-audio.sh" || true
 rm -f "$home/wdrun.py" "$home/wdnotify.py"
 for pid in $(pgrep -u "$USER" -f 'programs-runner[.]py|wdrun[.]py' || true); do kill "$pid" 2>/dev/null || true; done
 pkill -u "$USER" -x wdcomp 2>/dev/null || true

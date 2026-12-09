@@ -39,6 +39,7 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
     /// Called with the files that were dropped on the window.
     var onDrop: (([URL]) -> Void)?
     private var stoppedReported = false
+    private var pointerMonitor: Any?
 
     init(title: String) {
         window = NSWindow(
@@ -159,6 +160,78 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         customDisplayLayers = layers
         gpu.onFrame = { layers.show($0, width: $1, height: $2) }
         gpu.onPointer = { layers.showPointer($0, x: $1, y: $2) }
+        installPointerCorrection()
+    }
+
+    // MARK: Pointer position
+
+    /// Pointer events of the desktop window, moved to where the framework's view expects
+    /// them.
+    ///
+    /// The framework's view maps the pointer onto its own display, which it fits into the
+    /// view with the proportions it started with. The guest does not use that display: its desktop is
+    /// on the app's GPU device and fills the view. After a resize to other proportions the
+    /// two differed, and Ubuntu's pointer was drawn away from the Mac's. The event is
+    /// replaced by one at the place inside the fitted rectangle that stands for the same
+    /// fraction of the view.
+    func installPointerCorrection() {
+        guard pointerMonitor == nil else { return }
+        let kinds: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp,
+            .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged,
+        ]
+        pointerMonitor = NSEvent.addLocalMonitorForEvents(matching: kinds) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            return self.correctedForFrameworkDisplay(event)
+        }
+    }
+
+    private func correctedForFrameworkDisplay(_ event: NSEvent) -> NSEvent {
+        guard let frames = customFrameView, !frames.isHidden else { return event }
+        // The size the framework display was configured with. The guest ignores that display
+        // (`video=Virtual-1:d`) and never takes up a later size, so the proportions of the
+        // first one stay in force (measured: the size the framework reports follows the
+        // view, the mapping does not).
+        let display = NSSize(
+            width: VMConfig.initialDisplaySize.width, height: VMConfig.initialDisplaySize.height)
+        let bounds = vmView.bounds
+        let place = vmView.convert(event.locationInWindow, from: nil)
+        guard bounds.width > 0, bounds.height > 0, bounds.contains(place) else { return event }
+        let scale = min(bounds.width / display.width, bounds.height / display.height)
+        let fitted = NSSize(width: display.width * scale, height: display.height * scale)
+        let moved = NSPoint(
+            x: (bounds.width - fitted.width) / 2 + place.x / bounds.width * fitted.width,
+            y: (bounds.height - fitted.height) / 2 + place.y / bounds.height * fitted.height)
+        guard abs(moved.x - place.x) > 0.25 || abs(moved.y - place.y) > 0.25 else { return event }
+        let isMove = event.type == .mouseMoved
+        return NSEvent.mouseEvent(
+            with: event.type, location: vmView.convert(moved, to: nil), modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+            eventNumber: isMove ? 0 : event.eventNumber, clickCount: isMove ? 0 : event.clickCount,
+            pressure: isMove ? 0 : event.pressure) ?? event
+    }
+
+    /// Test aid: a pointer movement to a place in the view, given as fractions from the top
+    /// left, as if the mouse had moved there. The place the guest then draws its pointer
+    /// at is logged.
+    func testPointer(_ x: Double, _ y: Double) {
+        let bounds = vmView.bounds
+        let inView = NSPoint(
+            x: bounds.width * x, y: vmView.isFlipped ? bounds.height * y : bounds.height * (1 - y))
+        let location = vmView.convert(inView, to: nil)
+        guard let event = NSEvent.mouseEvent(
+            with: .mouseMoved, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)
+        else { return }
+        vmView.mouseMoved(with: correctedForFrameworkDisplay(event))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            var guest = "no custom display"
+            if #available(macOS 27.0, *), let layers = self?.customDisplayLayers as? GuestDisplayLayers {
+                guest = layers.pointerDescription
+            }
+            let display = self?.vm?.graphicsDevices.first?.displays.first?.sizeInPixels ?? .zero
+            log("Pointer test: asked for \(x),\(y) of the view \(bounds.size); \(guest); framework display \(display)")
+        }
     }
 
     /// The custom display as AppKit draws it, pointer layer included. A debugging aid for

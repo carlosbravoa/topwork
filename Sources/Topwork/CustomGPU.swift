@@ -1186,6 +1186,14 @@ final class GuestDisplayLayers {
         layout()
     }
 
+    /// Where the guest's pointer is, as fractions of the frame, for the pointer test.
+    var pointerDescription: String {
+        guard frameSize.width > 0 else { return "no frame" }
+        return String(
+            format: "guest pointer at %.3f,%.3f of the frame %dx%d", pointerOrigin.x / frameSize.width,
+            pointerOrigin.y / frameSize.height, Int(frameSize.width), Int(frameSize.height))
+    }
+
     /// Places the pointer over the frame as the view scales it. Call when the view's size
     /// changes.
     func layout() {

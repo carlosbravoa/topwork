@@ -1164,6 +1164,8 @@ final class LinuxApps {
     /// …or for it to be put away, the machine going on for its programs.
     var onHideDesktop: (() -> Void)?
     var onUSB: (([String]) -> Void)?
+    /// Test aid: `pointer <x> <y>` moves the pointer of the desktop window; fractions of the view.
+    var onPointerTest: ((Double, Double) -> Void)?
 
     init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
@@ -1634,6 +1636,8 @@ final class LinuxApps {
                 onShowDesktop?()
             } else if words.first == "hidedesktop" {
                 onHideDesktop?()
+            } else if words.count == 3, words[0] == "pointer", let x = Double(words[1]), let y = Double(words[2]) {
+                onPointerTest?(x, y)
             } else if words.first == "usb" {
                 // usb: lists the Mac's USB devices in the log; usb <name>: attaches or detaches one.
                 onUSB?(words)

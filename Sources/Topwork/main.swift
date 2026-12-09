@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     let apps = LinuxApps(instance: instance, vm: vm, readResource: reader)
                     apps.onShowDesktop = { [weak self] in self?.showDesktop() }
                     apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
+                    apps.onPointerTest = { [weak self] x, y in self?.vmWindow.testPointer(x, y) }
                     apps.onUSB = { [weak self] words in
                         if #available(macOS 27.0, *) {
                             (self?.vmWindow.usb as? USBPassthrough)?.script(words)

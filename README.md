@@ -290,7 +290,8 @@ All tests were performed on one Mac.
 1. Each Linux app presented to macOS as a separate application.
 2. Drag and drop between Mac and Linux windows.
 3. USB pass-through (`VZUSBPassthroughDevice`): available as an experimental option of a
-   virtual machine; not yet tested with a device.
+   virtual machine. A device is assigned in the menu bar item "Virtual Machine
+   Accessories" of macOS with "Use with Topwork VM"; confirmed with one USB stick.
 4. Rendering in a separate process, to contain faults of OpenGL on macOS.
 5. Contribution of the virglrenderer patches upstream, after the first stable release.
 

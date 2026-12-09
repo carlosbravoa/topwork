@@ -86,6 +86,10 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         let name = Self.name(of: accessory)
         entries[accessory.registryID] = Entry(accessory: accessory, name: name, device: nil)
         log("USB: “\(name)” is available")
+        // macOS offers a device after the user chose "Use with Topwork VM" in the menu
+        // bar item Virtual Machine Accessories. That choice is the request to use the
+        // device in Ubuntu, so it is attached at once; the USB menu detaches it.
+        if vm.state == .running { toggle(accessory.registryID) }
     }
 
     // MARK: VZUSBControllerDelegate
@@ -145,10 +149,12 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         menu.removeAllItems()
         if entries.isEmpty {
             menu.addItem(withTitle: "No USB devices", action: nil, keyEquivalent: "")
-            // macOS decides which devices an app is offered, and asks when a device is
-            // connected while the app listens.
+            // macOS assigns devices: its menu bar item Virtual Machine Accessories
+            // appears when a device is connected while an app listens.
             menu.addItem(
-                withTitle: "Connect the device while the virtual machine runs", action: nil, keyEquivalent: "")
+                withTitle: "Connect the device, then choose “Use with Topwork VM”", action: nil, keyEquivalent: "")
+            menu.addItem(
+                withTitle: "in Virtual Machine Accessories in the menu bar of the Mac", action: nil, keyEquivalent: "")
             return
         }
         for (id, entry) in entries.sorted(by: { $0.value.name < $1.value.name }) {

@@ -900,18 +900,26 @@ framework of macOS 27.
 
 ### USB pass-through
 
-Status: experimental, implemented up to the first attach, which requires a USB device and
-a person at the Mac.
+Status: experimental. First use with a device on 2026-12-09: a Kingston DataTraveler 3.0
+was attached to a 26.04 virtual machine, listed by `lsusb` (0951:1666) and mounted by
+Ubuntu as `sda1` (exFAT, 230.9 GB). Reading, writing, detaching and other device classes
+are untested.
 
-- **Application in the Dock.** `AAUSBAccessoryManager.h` states that the manager presents
-  its requests on behalf of the application and is to be used only from an application
-  that appears in the Dock. A virtual machine started without its desktop is an accessory
-  application. In the test of 2026-12-09 such a machine registered its listener, received
-  0 devices and no connection event (`lsusb` showed the virtual keyboard and digitizer
-  only). Since then the listener is registered when the process is in the Dock: at the
-  start with the desktop window, or at Switch to Full-desktop Mode (`USBPassthrough.restart`). Untested
-  with a device.
-
+- **Assignment by macOS.** A device reaches Topwork only after the user assigns it. When
+  a device is connected while an application listens, macOS starts "Virtual Machine
+  Accessories" (`com.apple.accessoryaccess.uiagent`, in the AccessoryAccess framework),
+  which adds an item to the menu bar. There the user chooses "Use with Topwork VM"; a
+  disk is ejected from the Mac. Only then `usbAccessoryDidConnect` is called. Before the
+  assignment the listener has 0 devices, which was the state in both manual tests
+  (findings 21 and 3, 17).
+- **Attach.** A device that macOS offers is attached to the virtual machine at once
+  (`USBPassthrough.add`): the assignment is the user's request. The USB menu of the
+  virtual machine detaches and attaches it. With no device the menu names the step in
+  the menu bar.
+- **Application in the Dock.** `AAUSBAccessoryManager.h` states that the manager is to be
+  used only from an application that appears in the Dock. The listener is therefore
+  registered at the start in Full-desktop mode, or at the switch to it
+  (`USBPassthrough.restart`). Whether Apps-only mode receives devices is untested.
 - **Setting.** `usbPassthrough` in `config.json`, default off. The USB controller and the
   USB menu exist only when it is on. The manager shows the toggle "USB pass-through
   (experimental)" when the helper app carries the provisioning profile and macOS is 27.

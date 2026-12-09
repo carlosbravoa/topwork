@@ -260,6 +260,56 @@ def snap_shims():
     return SNAP_SHIMS
 
 
+PORTAL_UNITS = ("xdg-desktop-portal.service", "xdg-desktop-portal-gtk.service")
+PORTAL_ENVIRONMENT = ("WAYLAND_DISPLAY", "GDK_BACKEND")
+lent_display = None
+lent_lock = threading.Lock()
+
+
+def desktop_session_runs():
+    return subprocess.run(
+        ["busctl", "--user", "status", "org.gnome.Shell"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
+def lend_display(socket_name):
+    """Gives the desktop portal on the user's bus a display, while no desktop session has one.
+
+    A snap uses the user's bus. Its portal services are started by systemd, which knows of
+    no display before a desktop login: they fail, and the snap waits 25 seconds for each
+    of several calls (App Center: 29 to over 90 seconds to its window). The display of the
+    program that starts is lent to them; its dialogues (open and save a file) are then
+    windows of that program. A lent display that is gone is replaced; one that still
+    exists stays.
+    """
+    global lent_display
+    with lent_lock:
+        if desktop_session_runs():
+            return
+        if lent_display and os.path.exists(os.path.join(RUNTIME, lent_display)):
+            return
+        lent_display = socket_name
+        subprocess.run(["systemctl", "--user", "stop", *PORTAL_UNITS], check=False)
+        subprocess.run(["systemctl", "--user", "reset-failed", *PORTAL_UNITS],
+                       stderr=subprocess.DEVNULL, check=False)
+        subprocess.run(
+            ["systemctl", "--user", "set-environment", f"WAYLAND_DISPLAY={socket_name}", "GDK_BACKEND=wayland"],
+            check=False)
+
+
+def take_display_back(socket_name):
+    """After the program with the lent display ended: a desktop login must not find it."""
+    global lent_display
+    with lent_lock:
+        if lent_display != socket_name:
+            return
+        lent_display = None
+        if desktop_session_runs():
+            return
+        subprocess.run(["systemctl", "--user", "stop", *PORTAL_UNITS], check=False)
+        subprocess.run(["systemctl", "--user", "unset-environment", *PORTAL_ENVIRONMENT], check=False)
+
+
 BUS_OVERRIDES = os.path.join(RUNTIME, "topwork-apps-bus")
 # The keyring of programs opened as Mac windows: its files and the key that unlocks it.
 KEYRING = os.path.expanduser("~/.local/share/topwork-apps/keyring")
@@ -609,6 +659,7 @@ def serve(connection, number):
         if runs_a_snap(words[2]) and os.path.exists(bus):
             environment["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
             environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+            lend_display(socket_name)
         else:
             # The private bus is started here, not with dbus-run-session, for two reasons.
             # Programs such as the terminal are only a messenger: the window belongs to a
@@ -653,6 +704,7 @@ def serve(connection, number):
             with running_lock:
                 running_programs -= 1
         print(f"ended ({process.returncode}): {words[2]}", flush=True)
+        take_display_back(socket_name)
         for helper in reversed(helpers):
             helper.terminate()
     finally:

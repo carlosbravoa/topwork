@@ -1039,27 +1039,47 @@ matches an Ubuntu session.
   regression suite passed.
 - **Authorisation requests (polkit).** polkit sends the request of a process outside a
   login session to the authentication agent of the user's display session. Programs
-  opened as Mac windows run outside a login session, and without a desktop login there is
-  no display session and no agent ("no agent is available"); with one, the prompt appeared
-  on the hidden desktop. `install-auth.sh` installs a PAM service
-  (`/etc/pam.d/topwork-apps`, `pam_systemd.so class=user type=wayland`) and the unit
-  `topwork-apps-session@<user>.service`, which holds a graphical session without a seat
-  open. That session is the user's display session, also beside a GNOME login (verified on
-  26.04: `Display=c1` with `gdm-autologin` logged in on `seat0`). `programs-auth.py`,
-  started by the runner, registers for it as the agent
-  (`org.freedesktop.PolicyKit1.AuthenticationAgent` on the system bus) and sends each
-  request as an `auth` event to the app. `AuthPrompt.swift` shows a dialogue; the password
-  returns through the runner's `auth` request and is checked by polkit's own helper
-  (`PolkitAgent.Session`). A rejected password is asked for again, three times at most.
-  Requests that wait are sent again to an app that connects later. Programs inside the
-  desktop session are prompted by GNOME. The interface is implemented with Gio:
-  `PolkitAgent.Listener` through pygobject accepted the password and polkit still logged
-  "FAILED to authenticate". The session is found by its PAM service, because the columns
-  of `loginctl list-sessions` differ between systemd 255 and 259. The earlier rule
+  opened as Mac windows run outside a login session, as do the programs of a GNOME
+  desktop (systemd user scopes). Without a desktop login there is no display session and
+  no agent ("no agent is available"); with one, the prompt of GNOME Shell appeared on the
+  desktop, also while it was hidden.
+  `install-auth.sh` installs a PAM service (`/etc/pam.d/topwork-apps`, `pam_systemd.so
+  class=user type=tty`) and the unit `topwork-apps-session@<user>.service`, which holds a
+  session open. It is the user's display session while no desktop is logged in. Its type
+  is `tty` because logind prefers a graphical session as the display session: a first
+  version with `type=wayland` kept that place after a desktop login, and GNOME Shell,
+  which finds its seat through the display session, ran without a screen ("No seat
+  assigned, running headlessly").
+  `programs-auth.py`, started by the runner, is the agent
+  (`org.freedesktop.PolicyKit1.AuthenticationAgent` on the system bus). It registers for
+  the session of the unit and, on logind's `SessionNew`, for each graphical session of the
+  user. That registration precedes the start of GNOME Shell in the session, whose own
+  registration then fails ("Failed to register AuthenticationAgent", without further
+  effect). All requests therefore reach `programs-auth.py`. Where GNOME Shell registered
+  first (the runner was started during a desktop session), the prompt of GNOME remains.
+  Each request is sent as an `auth` event to the app. `AuthPrompt.swift` shows a dialogue;
+  the password returns through the runner's `auth` request and is checked by polkit's own
+  helper (`PolkitAgent.Session`). A rejected password is asked for again, three times at
+  most. Requests that wait are sent again to an app that connects later.
+  The interface is implemented with Gio: `PolkitAgent.Listener` through pygobject accepted
+  the password and polkit still logged "FAILED to authenticate". The session of the unit
+  is found by its PAM service, because the columns of `loginctl list-sessions` differ
+  between systemd 255 and 259. The earlier rule
   `/etc/polkit-1/rules.d/49-topwork-programs.rules` is removed by `install-auth.sh`.
-  Verified by script on 26.04 and 24.04 (`pkcheck -u` from a program): right password,
-  wrong password then right password, cancel; on 26.04 also `snap install hello`.
-  Unverified: the Install button of App Center.
+  Verified by script (`pkcheck -u` from a program): on 26.04 right password, wrong
+  password then right password, cancel, `snap install hello`, and the same request with a
+  desktop logged in (desktop displayed, dialogue on the Mac). Unverified: the Install
+  button of App Center.
+- **Desktop portal for snaps.** A snap uses the user's bus (see the snap wrappers). The
+  portal services on that bus are started by systemd, which has no display in its
+  environment before a desktop login: `xdg-desktop-portal-gtk` failed to start, and a snap
+  waited 25 seconds for each of several calls. App Center took 29 to over 90 seconds to
+  its window. `lend_display()` in the runner sets `WAYLAND_DISPLAY` of the starting
+  program in the environment of the user's systemd while no GNOME Shell is on the bus, and
+  `take_display_back()` removes it when that program ends. Measured on 26.04: App Center's
+  window after 1 second; the file chooser of the portal is a window of the program; a
+  desktop login during a lent display started normally. With a desktop logged in, the
+  portal dialogues of snaps belong to GNOME and appear in the desktop.
 - **Other services of the GNOME session.** Audit of 2026-12-09 on 26.04, in a virtual
   machine without a desktop login, with a probe program opened as a Mac window. Each
   program has a private session bus, on which `xdg-desktop-portal` and its GNOME and GTK

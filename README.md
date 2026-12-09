@@ -105,8 +105,8 @@ acceleration and macOS 27.
   allowed for Topwork in System Settings.
 - **Administrator requests.** A request of a Linux program for administrator rights (for
   example an installation from App Center) is shown as a dialogue on the Mac. The dialogue
-  asks for the password of the Ubuntu user, which Ubuntu checks. Programs inside the
-  desktop window are prompted by Ubuntu as usual.
+  asks for the password of the Ubuntu user, which Ubuntu checks. Requests of programs
+  inside the desktop window are shown in the same dialogue.
 - **Links, files and printing.** A link opened in a Linux program opens in the browser of
   Ubuntu as a Mac window. The dialogues of Ubuntu for opening and saving files and for
   printing are shown as Mac windows. Requests for the camera, a screenshot, screen sharing

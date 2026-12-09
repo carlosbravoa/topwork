@@ -218,6 +218,25 @@ def session_for_prompts():
     return None
 
 
+LOGIN = ("org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager")
+
+
+def desktop_sessions(bus):
+    """The graphical sessions of this user: a desktop login."""
+    found = []
+    sessions = bus.call_sync(*LOGIN, "ListSessions", None, None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+    for session, uid, _user, _seat, path in sessions:
+        if uid != os.getuid():
+            continue
+        kind = bus.call_sync(
+            "org.freedesktop.login1", path, "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", ("org.freedesktop.login1.Session", "Type")),
+            None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+        if kind in ("wayland", "x11", "mir"):
+            found.append(session)
+    return found
+
+
 def main():
     session = session_for_prompts()
     if session is None:
@@ -226,17 +245,44 @@ def main():
     bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     node = Gio.DBusNodeInfo.new_for_xml(AGENT_INTERFACE)
     bus.register_object(OBJECT_PATH, node.interfaces[0], on_call, None, None)
+    registered = set()
+
+    def register_all():
+        # The session of install-auth.sh's unit, and a desktop login when there is one:
+        # that one is then the display session. Registered as soon as it exists, which is
+        # before GNOME Shell starts in it, so that the requests of all programs come here
+        # and none waits on a desktop that is not shown. Where GNOME Shell was first, its
+        # own prompt stays.
+        try:
+            wanted = [session] + desktop_sessions(bus)
+        except GLib.Error as error:
+            log(f"sessions not listed: {error.message}")
+            wanted = [session]
+        for one in wanted:
+            if one in registered:
+                continue
+            try:
+                register(bus, one)
+                registered.add(one)
+                log(f"registered for session {one}")
+            except GLib.Error as error:
+                log(f"not registered for session {one}: {error.message}")
 
     def appeared(_connection, _name, _owner):
         # At the start, and again when polkit was restarted: it forgets its agents.
-        try:
-            register(bus, session)
-            log(f"registered for session {session}")
-        except GLib.Error as error:
-            log(f"not registered for session {session}: {error.message}")
+        registered.clear()
+        register_all()
+
+    def sessions_changed(_connection, _sender, _path, _interface, signal, parameters):
+        if signal == "SessionRemoved":
+            registered.discard(parameters.unpack()[0])
+        else:
+            register_all()
 
     Gio.bus_watch_name_on_connection(
         bus, "org.freedesktop.PolicyKit1", Gio.BusNameWatcherFlags.NONE, appeared, None)
+    for signal in ("SessionNew", "SessionRemoved"):
+        bus.signal_subscribe(LOGIN[0], LOGIN[2], signal, LOGIN[1], None, Gio.DBusSignalFlags.NONE, sessions_changed)
     threading.Thread(target=take_answers, daemon=True).start()
     GLib.MainLoop().run()
     return 0

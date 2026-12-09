@@ -21,13 +21,13 @@ final class FileSender {
     /// that arrived and the guest folder they are in, or with what went wrong.
     func send(_ urls: [URL], completion: @escaping (Result<(count: Int, folder: String), Error>) -> Void) {
         guard let socketDevice else {
-            completion(.failure(PoCError("The virtual machine has no channel to Ubuntu.")))
+            completion(.failure(TopworkError("The virtual machine has no channel to Ubuntu.")))
             return
         }
         socketDevice.connect(toPort: Self.guestPort) { result in
             switch result {
             case .failure:
-                completion(.failure(PoCError(
+                completion(.failure(TopworkError(
                     "Ubuntu is not ready to take files. Log in to Ubuntu first. "
                         + "A virtual machine made by an older version needs its guest agent updated.")))
             case .success(let connection):
@@ -84,7 +84,7 @@ final class FileSender {
             let name = url.lastPathComponent
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-                throw PoCError("“\(name)” is not there any more.")
+                throw TopworkError("“\(name)” is not there any more.")
             }
             if !isDirectory.boolValue {
                 try put(url, as: name, over: descriptor)
@@ -104,7 +104,7 @@ final class FileSender {
         try write("done\n", to: descriptor)
         let words = try readLine(from: descriptor).split(separator: " ", maxSplits: 2).map(String.init)
         guard words.count == 3, words[0] == "ok", let count = Int(words[1]) else {
-            throw PoCError("Ubuntu did not confirm the files.")
+            throw TopworkError("Ubuntu did not confirm the files.")
         }
         return (count, words[2])
     }
@@ -121,14 +121,14 @@ final class FileSender {
         var left = size
         while left > 0 {
             guard let data = try handle.read(upToCount: Int(min(left, 1 << 20))), !data.isEmpty else {
-                throw PoCError("“\(url.lastPathComponent)” changed while it was sent.")
+                throw TopworkError("“\(url.lastPathComponent)” changed while it was sent.")
             }
             try write(data, to: descriptor)
             left -= UInt64(data.count)
         }
         let reply = try readLine(from: descriptor)
         guard reply == "ok" else {
-            throw PoCError("Ubuntu could not save “\(url.lastPathComponent)”: \(reply)")
+            throw TopworkError("Ubuntu could not save “\(url.lastPathComponent)”: \(reply)")
         }
     }
 
@@ -141,7 +141,7 @@ final class FileSender {
             var offset = 0
             while offset < bytes.count {
                 let written = Darwin.write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
-                if written <= 0 { throw PoCError("The connection to Ubuntu broke.") }
+                if written <= 0 { throw TopworkError("The connection to Ubuntu broke.") }
                 offset += written
             }
         }
@@ -152,7 +152,7 @@ final class FileSender {
         var byte: UInt8 = 0
         while line.count < 8192 {
             let count = read(descriptor, &byte, 1)
-            if count != 1 { throw PoCError("The connection to Ubuntu broke.") }
+            if count != 1 { throw TopworkError("The connection to Ubuntu broke.") }
             if byte == UInt8(ascii: "\n") { break }
             line.append(byte)
         }

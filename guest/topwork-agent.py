@@ -12,6 +12,9 @@ Talks to the host app over virtio-vsock, in two ways:
     `poweroff`        shuts Ubuntu down, unless a program holds a shutdown inhibitor.
                       Answered with `poweroff ok`, which only says that it was asked for.
     `poweroff now`    shuts Ubuntu down whatever programs say.
+    `desktop off`     the virtual machine is used for its programs only: the login screen
+                      is stopped, unless a desktop session is logged in.
+    `desktop on`      the desktop's window is shown: the login screen is started.
 - It listens for the host's port forwarding. Each connection starts with the line
   `connect <port>`; the agent connects to that port on this machine's loopback address,
   answers `ok` (or `error <reason>` and closes), and then copies bytes both ways. That is
@@ -26,6 +29,7 @@ PORT = 5000  # GuestChannel.port in the host app
 FORWARD_PORT = 5001  # PortForwarder.guestPort in the host app
 RETRY_SECONDS = 2
 POWEROFF_REQUEST = "/run/topwork-agent/poweroff"
+DESKTOP_REQUEST = "/run/topwork-agent/desktop"
 
 
 def log(message):
@@ -45,6 +49,9 @@ def serve(connection):
                 stream.flush()
             elif command in ("poweroff", "poweroff now"):
                 stream.write(power_off(command.endswith("now")) + "\n")
+                stream.flush()
+            elif command in ("desktop on", "desktop off"):
+                stream.write(desktop(command.endswith("on")) + "\n")
                 stream.flush()
             elif command:
                 log(f"unknown command: {command!r}")
@@ -74,6 +81,17 @@ def power_off(now):
     except OSError as error:
         log(f"could not request the shutdown: {error}")
         return f"poweroff error {error}"
+
+
+def desktop(on):
+    """Asks systemd to start or stop the login screen through topwork-desktop.path."""
+    try:
+        with open(DESKTOP_REQUEST + ("-on" if on else "-off"), "w"):
+            pass
+        log("login screen " + ("wanted" if on else "not needed") + " by the host")
+        return "desktop ok"
+    except OSError as error:
+        return f"desktop error {error}"
 
 
 def read_line(connection, limit=200):

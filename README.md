@@ -62,7 +62,13 @@ The first virtual machine of an Ubuntu release requires 8 to 15 minutes. During 
 the Ubuntu cloud image is downloaded (600 to 900 MB, checksum verified) and the desktop and
 program support are installed into a base image. Later virtual machines of the same release are created as
 copies of the base image and reach the login screen in about 30 seconds. Base images are
-stored in `~/Library/Caches/Topwork`.
+stored in `~/Library/Caches/Topwork`. For a base image of 30 days or older, the New sheet
+offers "Build a new base image first", so that new virtual machines start with current
+packages.
+
+A base image contains compressed swap in memory (zram). While a virtual machine is used
+only for its programs, the login screen of Ubuntu is stopped, which saves about 900 MB;
+Show Desktop starts it again.
 
 ### Files, sound and clock
 
@@ -97,6 +103,9 @@ acceleration and macOS 27.
 - **Clipboard and notifications.** Text can be copied between Mac and Linux programs.
   Notifications of Linux programs are shown as Mac notifications after notifications are
   allowed for Topwork in System Settings.
+- **Passwords.** A keyring is available to Linux programs for stored passwords. It is
+  unlocked without a password prompt and is separate from the keyring of the desktop
+  session. Its content is protected by the file permissions of the Ubuntu user.
 - **Installed programs.** Programs installed or removed in Ubuntu are added to or removed
   from the list within a few seconds. Snap packages are supported, including when started
   from a Linux terminal.
@@ -253,8 +262,10 @@ All tests were performed on one Mac.
   Control groups them. Drag and drop between Mac and Linux windows and input methods that
   compose text are unsupported. Keyboard layouts other than US, opening files from the
   Finder and notifications were tested by script only.
-- Guest memory: on Ubuntu 26.04, 512 MB is reserved for kernel crash dumps, and the Ubuntu
-  desktop session is started even when only programs are used.
+- Menus of a Linux program are limited to the area of its window. A long menu, such as
+  the Firefox menu in a small window, is shortened and scrolls.
+- Virtual machines created with Topwork 0.4.2 or earlier keep the crash-dump reservation
+  of Ubuntu 26.04 (512 MB) and keep the login screen running while only programs are used.
 - Virtual machines created with Topwork 0.4.1 or earlier: a virtual machine that has shut
   down is occasionally detected as stopped only after 90 seconds.
 - GPU commands of the guest are executed inside the Topwork process. This is not a security
@@ -266,11 +277,8 @@ All tests were performed on one Mac.
 2. Drag and drop between Mac and Linux windows.
 3. USB pass-through (`VZUSBPassthroughDevice`): available as an experimental option of a
    virtual machine; not yet tested with a device.
-4. Password keyring available to Linux programs while a desktop session is logged in.
-5. Guest memory optimization: crash-dump reservation removed, desktop session started only
-   on request, compressed swap.
-6. Rendering in a separate process, to contain faults of OpenGL on macOS.
-7. Contribution of the virglrenderer patches upstream, after the first stable release.
+4. Rendering in a separate process, to contain faults of OpenGL on macOS.
+5. Contribution of the virglrenderer patches upstream, after the first stable release.
 
 ## Licence
 

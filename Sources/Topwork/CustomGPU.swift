@@ -74,6 +74,18 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         }
         timer.resume()
         stallTimer = timer
+        // Test aid: TOPWORK_TEST_STALL_AFTER=<seconds> holds the render thread once, as a
+        // hang inside OpenGL would.
+        if let text = ProcessInfo.processInfo.environment["TOPWORK_TEST_STALL_AFTER"],
+            let seconds = Double(text), let renderThread
+        {
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [weak self] in
+                log("Custom GPU: test stall begins")
+                self?.noteRendering(Date())
+                renderThread.sync { sleep(UInt32(Self.stallLimit) + 40) }
+                self?.noteRendering(nil)
+            }
+        }
     }
     private var driverIsLinux = false
     private var guestActiveReported = false

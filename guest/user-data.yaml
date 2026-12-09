@@ -75,6 +75,12 @@ write_files:
   - path: /etc/systemd/system/topwork-poweroff.service
     encoding: b64
     content: @@POWEROFF_UNIT_B64@@
+  - path: /etc/systemd/system/topwork-desktop.path
+    encoding: b64
+    content: @@DESKTOP_PATH_B64@@
+  - path: /etc/systemd/system/topwork-desktop.service
+    encoding: b64
+    content: @@DESKTOP_UNIT_B64@@
   # Reports the last step of a power-off to the host. See the file.
   - path: /usr/lib/systemd/system-shutdown/topwork-halting
     permissions: "0755"
@@ -115,6 +121,7 @@ runcmd:
   - systemctl --global enable topwork-scale.service
   - systemctl --global enable topwork-session-agent.service
   - systemctl enable --now topwork-poweroff.path
+  - systemctl enable --now topwork-desktop.path
   - systemctl enable --now topwork-agent.service
   # Program support (in the base image) is a service of the user. Lingering starts it at
   # boot, whether or not anybody logs in.

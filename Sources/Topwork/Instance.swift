@@ -6,7 +6,7 @@ func log(_ message: String) {
     FileHandle.standardError.write("[\(stamp)] \(message)\n".data(using: .utf8)!)
 }
 
-struct PoCError: LocalizedError {
+struct TopworkError: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
@@ -175,13 +175,7 @@ struct Instance {
     static let supportDirectory: URL = {
         let fm = FileManager.default
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let directory = base.appendingPathComponent("Topwork", isDirectory: true)
-        // The app was called "Ubuntu on Mac" before. Virtual machines made then move over once.
-        let former = base.appendingPathComponent("UbuntuOnMac", isDirectory: true)
-        if !fm.fileExists(atPath: directory.path), fm.fileExists(atPath: former.path) {
-            try? fm.moveItem(at: former, to: directory)
-        }
-        return directory
+        return base.appendingPathComponent("Topwork", isDirectory: true)
     }()
 
     /// Loads the instance, creating its directory and config file on first use.
@@ -196,7 +190,7 @@ struct Instance {
             do {
                 instance.settings = try JSONDecoder().decode(InstanceSettings.self, from: data)
             } catch {
-                throw PoCError("Cannot read \(instance.configURL.path): \(error.localizedDescription)")
+                throw TopworkError("Cannot read \(instance.configURL.path): \(error.localizedDescription)")
             }
         }
 
@@ -245,9 +239,9 @@ enum InstanceStore {
 
     static func create(name: String, settings: InstanceSettings) throws -> Instance {
         guard isValidName(name) else {
-            throw PoCError("Use lowercase letters, digits and dashes for the name.")
+            throw TopworkError("Use lowercase letters, digits and dashes for the name.")
         }
-        guard !exists(name) else { throw PoCError("A virtual machine named \(name) already exists.") }
+        guard !exists(name) else { throw TopworkError("A virtual machine named \(name) already exists.") }
         var instance = Instance(
             name: name, directory: Instance.supportDirectory.appendingPathComponent(name),
             settings: settings)
@@ -283,7 +277,7 @@ enum InstanceStore {
     /// Moves the instance to the Trash, disk included.
     static func trash(_ name: String) throws {
         guard runningPID(name) == nil else {
-            throw PoCError("Shut the virtual machine down before deleting it.")
+            throw TopworkError("Shut the virtual machine down before deleting it.")
         }
         try FileManager.default.trashItem(
             at: Instance.supportDirectory.appendingPathComponent(name), resultingItemURL: nil)

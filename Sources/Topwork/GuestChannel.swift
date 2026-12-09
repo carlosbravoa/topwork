@@ -21,6 +21,17 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
 
     var isConnected: Bool { connection != nil }
 
+    /// Whether the desktop's window is shown. The agent is told at once and whenever it
+    /// connects; while only programs are used, the guest stops its login screen.
+    var desktopWanted: Bool? {
+        didSet { if desktopWanted != oldValue { sendDesktop() } }
+    }
+
+    private func sendDesktop() {
+        guard isConnected, let desktopWanted else { return }
+        send(desktopWanted ? "desktop on" : "desktop off")
+    }
+
     /// Called when the guest reports the last step of its power-off (guest/topwork-halting.py).
     var onHalting: (() -> Void)?
 
@@ -82,6 +93,7 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
         // and by then no agent is left to answer a ping.
         ping()
         sendTime()
+        sendDesktop()
         return true
     }
 
@@ -126,7 +138,7 @@ final class GuestChannel: NSObject, VZVirtioSocketListenerDelegate {
         case "halting":
             log("Guest channel: the guest is powering off")
             onHalting?()
-        case _ where line.hasPrefix("time ") || line.hasPrefix("poweroff "):
+        case _ where line.hasPrefix("time ") || line.hasPrefix("poweroff ") || line.hasPrefix("desktop "):
             log("Guest channel: received \(line)")
         default:
             log("Guest channel: received unknown line \"\(line)\"")

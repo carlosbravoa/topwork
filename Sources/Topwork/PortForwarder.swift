@@ -112,7 +112,7 @@ final class PortForwarder {
     /// One socket for IPv4 and one for IPv6, because `localhost` can mean either.
     private func listen(_ rule: PortForward) throws -> [DispatchSourceRead] {
         guard (1...65535).contains(rule.hostPort), (1...65535).contains(rule.guestPort) else {
-            throw PoCError("Ports go from 1 to 65535.")
+            throw TopworkError("Ports go from 1 to 65535.")
         }
         var sources: [DispatchSourceRead] = []
         var firstError: Error?
@@ -144,7 +144,7 @@ final class PortForwarder {
         -> Int32
     {
         let descriptor = socket(family, SOCK_STREAM, 0)
-        guard descriptor >= 0 else { throw PoCError(String(cString: strerror(errno))) }
+        guard descriptor >= 0 else { throw TopworkError(String(cString: strerror(errno))) }
         var yes: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         let result: Int32
@@ -177,13 +177,13 @@ final class PortForwarder {
             let code = errno
             close(descriptor)
             switch code {
-            case EADDRINUSE: throw PoCError("Another program on the Mac is using this port.")
+            case EADDRINUSE: throw TopworkError("Another program on the Mac is using this port.")
             case EACCES:
-                throw PoCError(
+                throw TopworkError(
                     port < 1024 && !anyAddress
                         ? "macOS opens ports below 1024 only when other computers may connect."
                         : "macOS does not let the app open this port.")
-            default: throw PoCError(String(cString: strerror(code)))
+            default: throw TopworkError(String(cString: strerror(code)))
             }
         }
         return descriptor

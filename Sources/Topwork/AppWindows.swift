@@ -1293,7 +1293,7 @@ final class LinuxApps {
     /// Compares the program support installed in the guest with the files of this app and
     /// replaces it when they differ. Called once, when the virtual machine has started. A
     /// runner from before this request existed answers nothing and is left as it is.
-    func updateProgramSupport(patience: TimeInterval) {
+    func updateProgramSupport(patience: TimeInterval, secondAttempt: Bool = false) {
         guard let wanted = ProgramSupport.version else { return }
         ask("version", patience: patience) { [weak self] answer in
             guard let self, let answer, let installed = String(data: answer, encoding: .utf8),
@@ -1312,9 +1312,16 @@ final class LinuxApps {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                     self?.ask("version", patience: 60) { answer in
                         let now = answer.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                        log(now == wanted
-                            ? "Apps: program support updated"
-                            : "Apps: program support not updated (the guest reports another version)")
+                        if now == wanted {
+                            log("Apps: program support updated")
+                        } else if !secondAttempt, now.count == 64 {
+                            // A runner takes only the files it knows of. The one just
+                            // installed knows them all, so a second update completes it.
+                            self?.updateProgramSupport(patience: 30, secondAttempt: true)
+                            return
+                        } else {
+                            log("Apps: program support not updated (the guest reports another version)")
+                        }
                         self?.refreshPrograms(patience: 30)
                     }
                 }

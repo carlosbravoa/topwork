@@ -4,8 +4,8 @@
 #
 # Usage: scripts/test.sh [release]   (resolute = Ubuntu 26.04, noble = Ubuntu 24.04)
 #
-# Covered: create, boot, agent ping, program list, program launch, shared folder, port
-# forward, shutdown. The first run for a release builds the desktop base image and takes
+# Covered: create, boot, agent ping, program list, program launch, keyring of programs,
+# shared folder, port forward, shutdown. The first run for a release builds the desktop base image and takes
 # 8 to 15 minutes more. Requirements: `make build` done, an SSH key in ~/.ssh, and a
 # login session on the Mac (windows are opened).
 set -u
@@ -59,6 +59,11 @@ wait_for 120 programs
 # 4. Program launch
 "$topwork" --apps "$name" start Calculator >/dev/null 2>&1
 if wait_for 60 logged "Apps: window [0-9]* “Calculator”"; then pass "program launch"; else fail "program launch"; fi
+
+# 4b. Keyring of programs: answered through the stand-in on a program's bus, unlocked
+"$topwork" --apps "$name" open "sh -c 'gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets --method org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Service Collections > /tmp/keyring.txt 2>&1'" >/dev/null 2>&1
+keyring() { guest cat /tmp/keyring.txt | grep -q "collection/login"; }
+if wait_for 40 keyring; then pass "keyring of programs"; else fail "keyring of programs"; fi
 
 # 5. Shared folder, both directions
 if [ "$(guest 'cat ~/Host/*/from-mac.txt ~/Host/from-mac.txt 2>/dev/null | head -1')" = "marker-$$" ]; then

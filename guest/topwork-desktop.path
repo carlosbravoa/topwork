@@ -1,0 +1,10 @@
+[Unit]
+Description=Topwork: start or stop the login screen when the host asks for it
+
+[Path]
+# The guest agent has no privileges. It asks by creating one of these files.
+PathExists=/run/topwork-agent/desktop-on
+PathExists=/run/topwork-agent/desktop-off
+
+[Install]
+WantedBy=multi-user.target

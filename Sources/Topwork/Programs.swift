@@ -172,6 +172,40 @@ enum ProgramStore {
         ]]
     }
 
+    /// Makes the launchers in `~/Applications/Topwork` again that an earlier version of
+    /// Topwork made, or this one from another place: their identifier or the path to
+    /// Topwork they carry is no longer current. Launchers of virtual machines that no
+    /// longer exist, and of programs that are no longer listed, are left as they are.
+    static func refreshLaunchers() {
+        let files = FileManager.default
+        guard VMLauncher.helperURL != nil,
+            let apps = try? files.contentsOfDirectory(at: launcherDirectory, includingPropertiesForKeys: nil)
+        else { return }
+        var machines: [String: (Instance, [LinuxProgram])] = [:]
+        for app in apps where app.pathExtension == "app" {
+            guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                let machine = info["TopworkVM"] as? String, let command = info["TopworkCommand"] as? String,
+                let identifier = info["CFBundleIdentifier"] as? String
+            else { continue }
+            let current = identifier.hasPrefix("cl.brv.topwork.launcher.")
+                && info["TopworkApp"] as? String == Bundle.main.bundlePath
+            if current { continue }
+            if machines[machine] == nil {
+                guard files.fileExists(atPath: Instance.supportDirectory.appendingPathComponent(machine).path),
+                    let instance = try? Instance.load(name: machine)
+                else { continue }
+                machines[machine] = (instance, load(instance))
+            }
+            guard let (instance, programs) = machines[machine],
+                let program = programs.first(where: { $0.command == command && launcherURL($0, instance) == app })
+                    ?? programs.first(where: { launcherURL($0, instance) == app })
+            else { continue }
+            if (try? makeLauncher(program, instance)) != nil {
+                log("Launcher made again: \(app.lastPathComponent)")
+            }
+        }
+    }
+
     static var launcherDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Topwork", isDirectory: true)
     }
@@ -207,7 +241,7 @@ enum ProgramStore {
         // files the Finder hands over, which a script cannot.
         let stub = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/TopworkLauncher")
         guard files.fileExists(atPath: stub.path) else {
-            throw PoCError("This copy of Topwork has no launcher program (Contents/Helpers/TopworkLauncher).")
+            throw TopworkError("This copy of Topwork has no launcher program (Contents/Helpers/TopworkLauncher).")
         }
         try files.copyItem(at: stub, to: macOS.appendingPathComponent("launch"))
 
@@ -251,7 +285,7 @@ enum ProgramStore {
         let said = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         sign.waitUntilExit()
         guard sign.terminationStatus == 0 else {
-            throw PoCError("The launcher of \(program.name) could not be signed: \(said.trimmingCharacters(in: .whitespacesAndNewlines))")
+            throw TopworkError("The launcher of \(program.name) could not be signed: \(said.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
         LSRegisterURL(app as CFURL, true)
         return app
@@ -267,7 +301,8 @@ enum ProgramStore {
 enum ProgramSupport {
     /// In the order of the runner's SUPPORT_FILES (guest/programs/programs-runner.py).
     static let files = [
-        "install-base.sh", "install.sh", "programs-notify.py", "programs-runner.py", "wdcomp-gpu.patch",
+        "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+        "wdcomp-gpu.patch",
     ]
 
     static var directory: URL? {
@@ -277,7 +312,7 @@ enum ProgramSupport {
             Bundle.main.bundleURL.appendingPathComponent("../../Resources").standardizedFileURL,
         ]
         return candidates.compactMap { $0?.appendingPathComponent("guest/programs") }
-            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent(files[3]).path) }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("programs-runner.py").path) }
     }
 
     /// The hash the runner answers to `version` when it has the same files.

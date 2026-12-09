@@ -46,7 +46,7 @@ final class BaseImageBuilder: NSObject, VZVirtualMachineDelegate {
         vm.delegate = self
         self.vm = vm
         let deadline = Timer(timeInterval: Self.timeout, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.finish(PoCError("The desktop install did not finish in time.")) }
+            Task { @MainActor in self?.finish(TopworkError("The desktop install did not finish in time.")) }
         }
         RunLoop.main.add(deadline, forMode: .common)
         defer { deadline.invalidate() }

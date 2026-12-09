@@ -8,10 +8,11 @@ install -m 755 topwork-agent.py /usr/local/bin/topwork-agent
 install -m 755 topwork-session-agent.py /usr/local/bin/topwork-session-agent
 install -m 644 topwork-session-agent.service /etc/systemd/user/
 install -m 644 topwork-agent.service topwork-poweroff.path \
-    topwork-poweroff.service /etc/systemd/system/
+    topwork-poweroff.service topwork-desktop.path topwork-desktop.service /etc/systemd/system/
 install -m 755 topwork-halting.py /usr/lib/systemd/system-shutdown/topwork-halting
 systemctl daemon-reload
 systemctl enable --now topwork-poweroff.path
+systemctl enable --now topwork-desktop.path
 systemctl enable topwork-agent.service
 systemctl restart topwork-agent.service
 systemctl --global enable topwork-session-agent.service

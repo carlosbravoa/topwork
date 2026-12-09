@@ -9,15 +9,32 @@ struct ImagePreparer {
 
     private var fm: FileManager { .default }
 
+    /// The desktop base image of an Ubuntu release, whether or not it exists yet.
+    static func baseImageURL(release: String) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Topwork/\(release)-desktop-base-\(baseVersion).raw")
+    }
+
+    /// Days since the base image of the release was built; nil when there is none.
+    static func baseImageAgeInDays(release: String) -> Int? {
+        let path = baseImageURL(release: release).path
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        else { return nil }
+        return max(0, Int(Date().timeIntervalSince(date) / 86400))
+    }
+
+    /// Removes the base image, so that the next virtual machine of the release builds a new
+    /// one with current packages. Disks made from it are independent copies. Left alone
+    /// while a virtual machine is building it.
+    static func discardBaseImage(release: String) {
+        let base = baseImageURL(release: release)
+        guard !FileManager.default.fileExists(atPath: base.appendingPathExtension("building").path) else { return }
+        try? FileManager.default.removeItem(at: base)
+    }
+
     private var cacheDirectory: URL {
         let base = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        let directory = base.appendingPathComponent("Topwork", isDirectory: true)
-        // Downloaded images from when the app was called "Ubuntu on Mac".
-        let former = base.appendingPathComponent("UbuntuOnMac", isDirectory: true)
-        if !fm.fileExists(atPath: directory.path), fm.fileExists(atPath: former.path) {
-            try? fm.moveItem(at: former, to: directory)
-        }
-        return directory
+        return base.appendingPathComponent("Topwork", isDirectory: true)
     }
 
     func prepare() async throws {
@@ -25,10 +42,10 @@ struct ImagePreparer {
 
         // A disk or seed named in the config file comes from elsewhere. Never create those here.
         if instance.settings.diskPath != nil, !fm.fileExists(atPath: instance.diskURL.path) {
-            throw PoCError("The disk in config.json does not exist: \(instance.diskURL.path)")
+            throw TopworkError("The disk in config.json does not exist: \(instance.diskURL.path)")
         }
         if instance.settings.seedPath != nil, !fm.fileExists(atPath: instance.seedISOURL.path) {
-            throw PoCError("The seed ISO in config.json does not exist: \(instance.seedISOURL.path)")
+            throw TopworkError("The seed ISO in config.json does not exist: \(instance.seedISOURL.path)")
         }
 
         if !fm.fileExists(atPath: instance.diskURL.path) {
@@ -68,11 +85,11 @@ struct ImagePreparer {
             .first { $0.hasSuffix(fileName) }?
             .split(separator: " ").first.map(String.init)
         guard let expected else {
-            throw PoCError("SHA256SUMS at \(base) has no entry for \(fileName)")
+            throw TopworkError("SHA256SUMS at \(base) has no entry for \(fileName)")
         }
         let actual = try sha256(of: downloaded)
         guard actual == expected else {
-            throw PoCError("Checksum mismatch for \(fileName): expected \(expected), got \(actual)")
+            throw TopworkError("Checksum mismatch for \(fileName): expected \(expected), got \(actual)")
         }
         try fm.moveItem(at: downloaded, to: cached)
         return cached
@@ -93,8 +110,11 @@ struct ImagePreparer {
     /// Size of the base image. A virtual machine's disk can be larger, never smaller.
     static let baseDiskGiB = 12
 
-    /// The number goes up when what the base image holds changes. 2: program support.
-    static let baseVersion = 2
+    /// From this age on, the New sheet offers to build the base image again.
+    static let baseImageRefreshDays = 30
+
+    /// The number goes up when what the base image holds changes. 2: program support. 3: keyring stand-in, no crash-dump reservation, compressed swap.
+    static let baseVersion = 3
 
     /// The cloud image with the desktop installed and nothing personal on it. Installing
     /// takes 10 minutes or more, so it is done once per Ubuntu release and kept; every new
@@ -102,8 +122,7 @@ struct ImagePreparer {
     /// space until the copy changes.
     private func desktopBaseImage(hdiutil: String) async throws -> URL {
         let release = instance.settings.release
-        let base = cacheDirectory.appendingPathComponent(
-            "\(release)-desktop-base-\(Self.baseVersion).raw")
+        let base = Self.baseImageURL(release: release)
         let marker = base.appendingPathExtension("building")
 
         // Another virtual machine may be building it right now. Then wait for that one.
@@ -144,6 +163,8 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@PROGRAMS_INSTALL_USER_B64@@", with: try programsBase64("install.sh"))
             .replacingOccurrences(of: "@@PROGRAMS_RUNNER_B64@@", with: try programsBase64("programs-runner.py"))
+            .replacingOccurrences(
+                of: "@@PROGRAMS_KEYRING_B64@@", with: try programsBase64("programs-keyring.py"))
             .replacingOccurrences(of: "@@PROGRAMS_NOTIFY_B64@@", with: try programsBase64("programs-notify.py"))
             .replacingOccurrences(
                 of: "@@PROGRAMS_PATCH_B64@@", with: try programsBase64("wdcomp-gpu.patch"))
@@ -170,7 +191,7 @@ struct ImagePreparer {
         let output = (try? String(decoding: Data(contentsOf: console), as: UTF8.self)) ?? ""
         guard output.contains("TOPWORK-BASE-OK") else {
             let what = output.contains("TOPWORK-PROGRAMS-FAILED") ? "program support" : "the Ubuntu desktop"
-            throw PoCError(
+            throw TopworkError(
                 "Installing \(what) failed. The guest's messages are in \(console.path).")
         }
         try fm.moveItem(at: partial, to: base)
@@ -239,6 +260,8 @@ struct ImagePreparer {
                 of: "@@SCALE_UNIT_B64@@", with: try base64("topwork-scale.service"))
             .replacingOccurrences(
                 of: "@@AUDIO_CONF_B64@@", with: try base64("51-topwork-audio.conf"))
+            .replacingOccurrences(of: "@@DESKTOP_PATH_B64@@", with: try base64("topwork-desktop.path"))
+            .replacingOccurrences(of: "@@DESKTOP_UNIT_B64@@", with: try base64("topwork-desktop.service"))
             .replacingOccurrences(of: "@@HALTING_B64@@", with: try base64("topwork-halting.py"))
             .replacingOccurrences(of: "@@AGENT_B64@@", with: try base64("topwork-agent.py"))
             .replacingOccurrences(
@@ -290,7 +313,7 @@ struct ImagePreparer {
             let url = directory.appendingPathComponent(path)
             if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
         }
-        throw PoCError("\(path) is missing from the app bundle. Run `make build`.")
+        throw TopworkError("\(path) is missing from the app bundle. Run `make build`.")
     }
 
     private func programsBase64(_ name: String) throws -> String {
@@ -350,7 +373,7 @@ enum Tools {
             let candidate = "\(directory)/\(name)"
             if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
         }
-        throw PoCError("Required tool '\(name)' was not found. \(hint)")
+        throw TopworkError("Required tool '\(name)' was not found. \(hint)")
     }
 
     @discardableResult
@@ -367,7 +390,7 @@ enum Tools {
         let text = String(decoding: data, as: UTF8.self)
         guard process.terminationStatus == 0 else {
             let name = (executable as NSString).lastPathComponent
-            throw PoCError(
+            throw TopworkError(
                 "\(name) \(arguments.first ?? "") failed (exit \(process.terminationStatus)): \(text)")
         }
         return text
@@ -408,7 +431,7 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate {
         didFinishDownloadingTo location: URL
     ) {
         if let http = downloadTask.response as? HTTPURLResponse, http.statusCode != 200 {
-            finish(.failure(PoCError(
+            finish(.failure(TopworkError(
                 "Download of \(downloadTask.originalRequest?.url?.absoluteString ?? "image") "
                     + "failed with HTTP \(http.statusCode)")))
             return

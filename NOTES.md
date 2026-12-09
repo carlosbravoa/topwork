@@ -1,1915 +1,367 @@
-# Notes and findings
+# Topwork technical notes
 
-## Milestone 1: boot to desktop
+This file is the technical reference for developers of Topwork, a native macOS application
+for Ubuntu virtual machines on Apple's Virtualization framework. It records how each part
+works, the reason for each design choice that is hard to infer from the code, measured
+values, the verification status of each feature, known gaps, test aids and build facts. The
+user documentation is in `README.md`; the work plan is in `Docs/1.0-beta-plan.md`.
 
-Tested on 2026-12-05: Apple M5 (10 cores, 16 GB), macOS 27.0 (26A428), Swift 6.4.2 from the
-Command Line Tools (SDK 27.2), qemu-img 11.1.4. Guest: Ubuntu 24.04 arm64 cloud image, 4 vCPUs,
-8 GB, 40 GB disk.
+Sections:
 
-**Works**
+1. Test environment
+2. Processes, files and settings
+3. Image preparation and creation of a virtual machine
+4. Guest setup
+5. Display through the Virtualization framework
+6. The virtio-gpu device of Topwork
+7. OpenGL in the guest (virgl)
+8. Vulkan in the guest (Venus)
+9. Guest channel and guest agents
+10. Sleep, clock, shutdown and quitting
+11. Host integration: folders, clipboard, audio, ports, files, USB
+12. Linux programs as Mac windows
+13. Guest memory
+14. Build, signing and release
+15. Test aids
+16. Regression suite
+17. Planned work and limits
 
-- `make run` downloads and verifies the image, converts it, builds the seed ISO and starts the VM.
-  Image preparation took 71 s, of which 69 s was the download.
-- The window shows the guest display. The first boot installs the desktop and reboots by itself
-  into the graphical login screen (seen by Carlos).
-- Login as `ubuntu` at the graphical login screen works with keyboard and mouse (checked by
-  Carlos).
-- The desktop install grew the disk to 7.6 GB on the host (the 40 GB file is sparse).
+Marks used in this file: "Verified" states what was checked and how. "Unverified" lists what
+was never checked. "(not re-verified)" marks a fact from an early measurement whose validity
+for the current code was not confirmed.
 
-- Guest side, checked over SSH once macOS allowed the agent onto the VM subnet (Local Network
-  privacy control): `virtio_gpu`, `virtio_snd`, `virtiofs` and `vmw_vsock_virtio_transport` are
-  loaded, `hostshare` is mounted at `/mnt/host`, `spice-vdagentd` is active, kernel
-  6.8.0-155-generic.
+## 1. Test environment
 
-**Measurements**
+All measurements in this file were taken on one Mac unless a section states otherwise.
 
-| Measure | Value | How |
-| --- | --- | --- |
-| First boot to graphical login | about 9 min | VM start 10:50:28Z; EFI variable store last written at the reboot, 10:59Z. Includes the `ubuntu-desktop-minimal` install |
-| Later boots to login | 2 min 3 s before the fix in milestone 2, 3.1 s after | `systemd-analyze` in the guest; the login screen is drawn a few seconds later |
-| Idle host CPU at the login screen | 0.1% (VM XPC service), 0.0% (app) | `ps`, one sample |
-| Host memory at the login screen | 2.3 GB resident (VM XPC service), 30 MB (app) | `ps` |
-
-## Milestone 2: display and input quality
-
-Same host. Built-in display: 2560x1664 panel in a scaled mode that looks like 1470x956, so the
-backing scale is 2 and a full-screen window is 2936x1846 pixels, more than the panel has.
-
-**Works**
-
-- Resize. The guest mode follows the window: 2560x1600 for the initial 1280x800 window,
-  2000x1248 after shrinking to 1002x652, and so on. GNOME re-lays itself out, no black bars.
-- Full screen. The guest switched to 2936x1846 and back to the window size on exit.
-- Retina. With the scale helper (below) GNOME runs at 200% on a pixel-exact display, in the
-  session and on the login screen, and keeps it across resizes.
-- Non-Retina mode (`"retina": false`): the guest gets the size in points (1280x800, then
-  1096x694 after a resize) and the view stretches it.
-- Mouse clicks land where expected at every size tried.
-- The desktop feels smooth in normal use at Retina resolution, with software rendering
-  (Carlos's judgment, after using a terminal and the desktop).
-- Shut Down Guest with a user logged in: the guest powered off in 4 s, without a GNOME
-  confirmation dialog.
-
-- System keys reach the guest. Carlos pressed them on the real keyboard while a script read the
-  guest's keyboard device (`/dev/input/by-id/*event-kbd`). Cmd alone, Cmd+Tab, Cmd+Space, Cmd+Q
-  and Cmd+H arrived as `LEFTMETA` alone or with the second key, and Ctrl+Shift+Up arrived
-  complete. The app kept running after Cmd+Q. Cmd is the Super key in the guest, so copy and
-  paste there are Ctrl+C and Ctrl+V, not Cmd+C and Cmd+V.
-- The agent's own synthetic keystrokes do not work in the VM view: every key arrives as "A"
-  (key code 0). Keyboard tests need a person.
-
-  Nothing happened on the macOS side (no app switcher, Spotlight or Mission Control).
-
-**Not verified yet**
-
-- Moving the window between a Retina and a non-Retina display.
-- Video playback without GPU acceleration.
-
-**Measurements**
-
-| Measure | Value |
+| Item | Value |
 | --- | --- |
-| Boot to `graphical.target` | 3.0 to 3.1 s (three boots) |
-| Idle host CPU, desktop session open, 1720x1088 at 200% | 0.2 to 0.7% (VM XPC service, three samples) |
+| Host | Apple M5, 10 cores, 16 GB, macOS 27.0 (26A428) |
+| Toolchain | Swift 6.4.2 from the Command Line Tools, SDK 27.2 |
+| Built-in display | 2560x1664 panel in a scaled mode of 1470x956 points, backing scale 2; a full-screen window is 2936x1846 pixels |
+| Ubuntu 24.04 guest | 24.04.5, kernel 6.8, GNOME 46, Mesa 25.2.8 |
+| Ubuntu 26.04 guest | 26.04.1, kernel 7.0.0-44, GNOME 50, Mesa 26.2.4, WirePlumber 0.5.13 |
+| Default guest size | 4 vCPUs; other values are stated with each measurement |
 
-**Fixed**
+Many checks were made with the screen of the Mac locked, by script, over SSH and from frame
+dumps. Each section states which results were seen by a person. Other Macs and other macOS
+versions are untested.
 
-- Every boot after the desktop install took two minutes. The desktop moves the network to
-  NetworkManager, systemd-networkd then manages no link, and
-  `systemd-networkd-wait-online.service` waits for its 120 s timeout. `user-data` now disables
-  that unit. This also explains the two DHCP leases: networkd before, NetworkManager after.
-- The window offered tab-bar menu items. Tabbing is now disallowed.
+Test virtual machines named in this file: `check2404` and `check2604` (one per release),
+`vk2604` (created with the Vulkan option, automatic login enabled), `base24`, `base26` and
+`base26b` (created from base images with program support), `kr26` and `mem26` (created
+for the keyring and memory checks). Except for `check2404`, `check2604` and `vk2604`, these
+were moved to the Trash after use.
 
-### Retina scaling needs help from the guest
+## 2. Processes, files and settings
 
-`automaticallyReconfiguresDisplay` gives the guest the window's size in backing pixels. The
-virtio-gpu device has no EDID (`features: -virgl -edid` in the kernel log, empty `edid` file),
-so the guest sees no physical size and Mutter picks 100%. Everything is drawn half-size.
+This section describes the processes of Topwork, their bundle identifiers, the files of a
+virtual machine and the keys of its settings file. Later sections refer to these names.
 
-Setting 200% by hand does not last: Mutter went back to 100% at the next resize, because each
-resize is a hotplug with a new preferred mode.
+### Processes and bundle identifiers
 
-What the PoC does:
+| Process | Bundle | Identifier | Purpose |
+| --- | --- | --- | --- |
+| Manager | `Topwork.app` | `cl.brv.topwork.manager` | List of virtual machines, creation, settings, Programs section |
+| VM helper | `Contents/Helpers/TopworkVM.app` (same binary) | `cl.brv.topwork` | One process per running virtual machine: the machine, the GPU device, the desktop window and every Linux window |
+| Launcher | `Contents/Helpers/TopworkLauncher`, copied into each launcher app | `cl.brv.topwork.launcher.<vm>-<program>` | Dock icon of one Linux program; passes requests to the VM helper |
 
-- `guest/multipass-desktop-scale.py` listens for Mutter's `MonitorsChanged` signal and
-  re-applies the scale from `/etc/multipass-desktop/scale` through
-  `org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig`. It is autostarted in user sessions
-  (`/etc/xdg/autostart`) and in the GDM greeter (`/usr/share/gdm/greeter/autostart`).
-- The scale file is written by cloud-init from the `retina` setting, so it is fixed when the
-  instance is created. The guest channel of milestone 4 is the place to send it live.
-- `"retina": false` turns the automatic reconfiguration off and calls
-  `VZGraphicsDisplay.reconfigure(sizeInPixels:)` with the view size in points. This works with
-  any guest, renders a quarter of the pixels, and looks softer. It is the right mode for a
-  guest without the helper, such as a stock Multipass instance (milestone 5).
+- A virtual machine is a process of its own so that it has its own Dock icon and keeps
+  running when the manager is closed.
+- Running virtual machines are found by the manager through `vm.pid` in the instance
+  directory. A stop is requested with SIGTERM, which the VM helper turns into a guest
+  shutdown. A start of a virtual machine that already runs brings its process forward.
+- The guest itself runs in the system XPC service
+  `com.apple.Virtualization.VirtualMachine`. CPU and memory of a guest are measured on that
+  process. At the login screen it used 2.3 GB resident and 0.1% CPU, the VM helper 30 MB
+  (framework display, 8 GB guest; not re-verified).
+- macOS treats the VM helper as an application separate from the manager: microphone and
+  notification permissions are requested for the helper.
+- SwiftUI is built without Xcode. The `@State` macro requires a compiler plugin that the
+  Command Line Tools lack, so all view state is held in `ManagerModel` (`@Published`).
+- `VZVirtualMachineView` works with a machine created on a private queue
+  (`VZVirtualMachine(configuration:queue:)`); the view was attached on the main thread and
+  showed a text console. Input and resize were untested in that arrangement. Topwork uses
+  the main queue.
+- Synthetic key events posted by automation tools arrive in `VZVirtualMachineView` as key
+  code 0 ("A"). Keyboard tests of the desktop window require a person.
 
-The framework has no way to give a virtio display a pixel density. `pixelsPerInch` exists only
-on `VZMacGraphicsDisplayConfiguration`, for macOS guests.
+### Files of a virtual machine
 
-The `default` instance got the helper by hand. Its delivery through cloud-init was checked
-later on a second instance; see "Fresh-instance check".
-
-## Milestone 3: host integration
-
-Same host and guest. No app code changed for this milestone: the devices were configured in
-milestone 1.
-
-**Works**
-
-- Shared folder. `/mnt/host` is the host's `share/` directory, mounted read-write from fstab.
-  Create, append, rename and delete work from both sides. Files made in the guest belong to
-  the host user on the host, and everything shows as `ubuntu` (uid 1000) in the guest.
-  256 MB test file: 2.1 GB/s write, 3.8 GB/s read (`dd`, one run, read likely cached).
-- Clipboard, host to guest. Text copied on the host with `pbcopy` was read in the guest with
-  both `wl-paste` (Wayland) and `xclip` (X11), including non-ASCII text and two lines.
-- Clipboard, guest to host. Text set in the guest with `xclip`, and once with `wl-copy`, was
-  read on the host with `pbpaste`.
-- Audio output, guest side. The VirtIO sound card is the default PipeWire sink; `paplay`
-  finished without error and the sink went to RUNNING.
-- Audio output, host side. Carlos heard the guest's chime on the Mac, with the guest sink at
-  40% volume.
-
-- Copy and paste by hand, both directions (checked by Carlos): Ctrl+C in the guest then Cmd+V
-  on the Mac, and Cmd+C on the Mac then Ctrl+V in the guest. The `wl-copy` test tool was
-  unreliable over SSH (one of three attempts), because it only owns the clipboard when its
-  helper window gets focus; real apps do not have that problem.
-
-- Audio input, after two fixes (below). `pw-record` from the default source returned
-  non-silent data in four runs of 4 to 5 s.
-
-**Not verified yet**
-
-- That the recorded audio is intelligible. Only "not silent" was checked.
-- Recording on a fresh instance. The rule's delivery is checked (see "Fresh-instance check"),
-  an actual recording there is not.
-- Playback after the switch to the "Pro Audio" profile was checked from the guest side only
-  (stream RUNNING, no errors), not by ear.
-
-**Audio input needed two things**
-
-1. The macOS microphone permission for the app. Until Carlos allowed the prompt, reads from the
-   capture device timed out and the kernel logged `virtio_snd: control message timeout`. The
-   prompt appears at the first capture, not at VM start.
-2. A WirePlumber rule. The card has playback on `hw:0,0` and capture on `hw:0,1`. PipeWire's
-   standard profiles only probe device 0, so the default profile had a sink and no source. Only
-   the "Pro Audio" profile exposes both. `guest/51-multipass-desktop-audio.lua` selects it.
-
-PipeWire logged a few `snd_pcm_avail after recover: Broken pipe` underruns on this card, and
-one recording attempt before a PipeWire restart returned nothing. PipeWire does not recognise
-Apple's hypervisor as a virtual machine (`systemd-detect-virt` says `apple`, PipeWire sets no
-`cpu.vm.name`), so it does not apply its own VM defaults (larger headroom). A rule setting
-those by hand was tried and did not take effect; it is not in the repo. Worth revisiting if
-audio crackles.
-
-**Clipboard under Wayland (open question)**
-
-It works in the default Wayland session. `spice-vdagent` is an X11 client, so it runs through
-Xwayland, which GNOME starts for it at login; Mutter bridges the X11 and Wayland selections.
-The agent logs "No SPICE display found for connector Virtual-1", which is harmless here: only
-its clipboard function is used.
-
-## Milestone 4: guest channel
-
-Same host, `default` instance.
-
-**Works**
-
-- The host app listens on vsock port 5000 (`GuestChannel`, `VZVirtioSocketListener`). The guest
-  agent (`guest/multipass-desktop-agent.py`, a systemd service) connects to it.
-- On each connection the host sends `ping` and logs the `pong`:
-  `Guest channel: received pong (0.4 ms)`. Three round trips measured: 0.4, 7.5 and 0.4 ms.
-- The agent connected 3 s after VM start, before the login screen.
-- "Virtual Machine > Ping Guest Agent" sends a ping on demand.
-- Reconnect. After `systemctl restart multipass-desktop-agent` the host logged the disconnect
-  and the new connection within the same second.
-- The agent runs unprivileged (`DynamicUser=yes`), limited to the vsock and Unix socket
-  families.
-
-**Not verified yet**
-
-- Delivery of the agent through cloud-init on a fresh instance. The `default` guest got it by
-  hand. The rendered `user-data` passes `cloud-init schema`.
-- Pause and resume was checked later: the connection survives a short pause (see "The guest
-  hung after the Mac slept").
-
-**Design notes**
-
-- The host listens and the guest connects. The agent can then start, stop and restart without
-  the host polling, and the host needs no guest address. The agent retries every 2 s until the
-  host is there.
-- The protocol is one line of text per message. `ping` and `pong` are the only ones.
-- The listener is set up after `start` succeeds, on the main queue, which is the VM's queue.
-  `VZVirtioSocketDevice` only exists on the running VM (`vm.socketDevices`), not on the
-  configuration.
-- No authentication. Any process in the guest can connect to the port. A real agent protocol
-  needs to decide whether that matters, since the host must not trust what the guest sends.
-- This channel is the natural way to send the display scale to the guest at run time, instead
-  of the fixed `/etc/multipass-desktop/scale` file from milestone 2.
-
-## Milestone 5: Multipass instance
-
-Same host. Multipass 1.17.2 with `local.driver=applevz`. Source instance: `poc-src`, Ubuntu
-24.04, 2 CPUs, 2 GB, 15 GB disk, created with `multipass launch` and then stopped.
-
-**Works**
-
-- A copy of the stopped instance boots in the app. The window shows the text console
-  (`Ubuntu 24.04.5 LTS poc-src tty1`) at 1280x800.
-- It is the same system: the copy's SSH host key equals the one read from the original with
-  `multipass exec`, and it takes the host name `poc-src` on the network.
-- Network works: DHCP lease from the NAT network, ping answered, SSH port open.
-- Shut Down Guest stopped it in under a second.
-- The original is intact: Multipass started and stopped it again after the copy was made, and
-  the marker file written before the copy is there.
-
-**Not verified yet**
-
-- Logging in. The instance has no password, and Multipass's SSH private key is root-only, so
-  there is no credential to use. Keyboard input in the console is therefore not checked either.
-- A graphical session. The stock image has no desktop.
-
-**Where Multipass stores an instance**
-
-`/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`
-
-The path comes from the source (`AppDataLocation` of the root daemon, backend directory
-`applevz`, then `vault/instances`). `/var/root` is mode 0750 root:wheel, so a normal user
-cannot even list it. Reading needs root.
+The instance directory is `~/Library/Application Support/Topwork/<name>/`.
 
 | File | Content |
 | --- | --- |
-| `ubuntu-24.04-server-cloudimg-arm64.asif` | The disk. ASIF (Apple sparse image, magic `shdw`), 15 GB virtual, 3.5 GB on disk |
-| `cloud-init-config.iso` | NoCloud seed, 54 KB: `meta-data`, `network-config`, `vendor-data`, and an empty `user-data` |
-| `efivars` | EFI variable store, 128 KB. Multipass recreates it at every start |
-
-The instance's CPU count, memory, disk size and MAC address are not in that directory. They are
-in the daemon's database, `multipassd-vm-instances.json`, also under `/var/root`.
-
-**What had to change**
-
-1. Access. The copy has to be made as root. `scripts/copy-multipass-instance.sh`, run with
-   `sudo`, refuses unless the instance is stopped, clones the directory (APFS clone, no extra
-   space) and hands the copy to the user. This is the one step the app cannot do itself.
-2. Disk format. Nothing. `VZDiskImageStorageDeviceAttachment` opens ASIF directly on this
-   macOS, so no conversion to raw was needed.
-3. The app. It always prepared its own disk and seed. Two settings were added, `diskPath`
-   (already there) and `seedPath`, and with them the app neither downloads nor provisions.
-4. MAC address. Multipass's `network-config` matches the interface by MAC
-   (`match: macaddress`), so the copy needs the original's address, taken from the daemon's
-   database. With a random one the guest would have no network.
-5. Seed ISO. The copy boots with Multipass's own ISO, so cloud-init sees the same
-   `instance-id` and does not provision again.
-6. Display. `"retina": false`, because a stock instance has no scale helper.
-7. EFI variables. A new store was created, as Multipass itself does at each start.
-
-Network attachment differs: Multipass uses its own vmnet network (192.168.252.x here), the app
-uses `VZNATNetworkDeviceAttachment` (192.168.64.x). The guest does not care.
-
-**Consequences for the integration (milestone 6)**
-
-- A stock instance already has what the display needs: the `virtio_gpu` driver is in the cloud
-  image kernel, and the console appears with no guest change. Input devices, sound and the rest
-  are only added by the host configuration.
-- The user-session app cannot open the files where they are. Either the daemon passes file
-  descriptors to the helper, or the instance storage moves somewhere the user can read.
-- The copy and the original must never run at once with the same MAC on the same network.
-
-## Milestone 6: integration note
-
-See [Docs/Integration note.md](Docs/Integration%20note.md). It is a design note. The only new
-test behind it is the private-queue experiment listed under the open questions.
-
-## The guest hung after the Mac slept
-
-Seen once, on the `default` instance (2026-12-05 to 12-06, times in UTC).
-
-- 12:46 VM started. 12:55 the lid was closed ("Clamshell Sleep" in `pmset -g log`). For the
-  next 14 hours the Mac cycled between maintenance sleep and short dark wakes, with the VM
-  running. 03:03 the Mac woke for use.
-- Carlos used the guest for a few minutes (an `apt install` finished), then it froze.
-- State when examined at 03:07: the display frozen, the guest clock still showing 13:12, the VM
-  XPC service at 400% CPU (all four virtual CPUs spinning), no ping, no SSH, no `pong` on the
-  guest channel. The host had 71% memory free.
-- Pause and Resume from the menu worked at the framework level (CPU went to 0% and back to
-  400%) but did not revive the guest.
-
-The cause is not proven. The sleep cycles are the only unusual event, and the app does nothing
-about host sleep: the VM keeps running through every dark wake and its clock falls 14 hours
-behind.
-
-**Recovery.** Force Stop from the menu, then a restart. The guest booted in 3.2 s with no ext4
-errors, `systemctl is-system-running` says `running`, `dpkg --audit` is clean, and the package
-installed just before the hang is present.
-
-**Fix added.** `VMWindow` now pauses the VM on `NSWorkspace.willSleepNotification` and resumes
-it on `didWakeNotification`. A pause the user made by hand is left alone.
-
-- Not tested through a real sleep. The code compiles and the VM runs with it; the sleep and
-  wake notifications have not fired yet. The next time the lid is closed, the log should show
-  "Host is going to sleep: VM paused" and "Host woke up: VM resumed".
-- Tested by hand instead: Pause, a few seconds, Resume on the healthy guest. The guest came
-  back and the guest channel answered a ping on the same connection.
-- The guest clock does not catch up after a pause: it was 5 s behind the host after a pause of
-  about that length. After a night of sleep it will be hours behind until the guest's time
-  service corrects it, which was not observed. Sending the time over the guest channel would
-  need a privileged agent.
-
-## Shutdown is not always graceful
-
-"Shut Down Guest" calls `requestStop`, which presses the guest's virtual power button. Two
-results so far with a user logged in to GNOME:
-
-- Powered off in 4 s (milestone 2).
-- Did not power off within the 30 s timeout, after Carlos had used Text Editor for the
-  copy and paste test. The app then called `stop`, and 8 s later the delegate reported
-  "Internal Virtualization error. The virtual machine stopped unexpectedly."
-
-The likely cause of the second case is GNOME holding the power-off for an app with unsaved
-work, but that was not confirmed. A forced stop is a power cut for the guest. The `default`
-instance booted cleanly afterwards (3.1 s, `systemctl is-system-running` says `running`, no
-ext4 errors in the kernel log).
-
-**Later: the cause and the fix.** A program holding a shutdown inhibitor blocks the power
-button; `systemd-inhibit --what=shutdown --mode=block` reproduces it on 26.04 (the VM was
-still running 20 s after the request). Without an inhibitor the power button shuts a
-logged-in GNOME session down in 4 s, so GNOME's own dialog is not the cause. On 26.04 an
-inhibitor also blocks `systemctl poweroff` run as root; on 24.04 it did not.
-
-What the app does now (`VMWindow.requestShutdown`):
-
-1. At once: `poweroff` to the guest agent and the power button. Both, because an old agent
-   does not know the command.
-2. After 20 s: `poweroff now`, which runs `systemctl poweroff --check-inhibitors=no`. Still
-   a normal shutdown: services stop and disks are synced.
-3. After 90 s: forced stop.
-
-The agent stays without privileges (`DynamicUser`). It creates a file in its runtime
-directory; `multipass-desktop-poweroff.path` sees it and starts a root service that removes
-the file and calls `systemctl`. Its only added privilege is `CAP_SYS_TIME`, for the clock.
-
-Measured, user logged in: 4 s on 24.04 and 26.04; 24 s on 26.04 with an inhibitor (before:
-forced stop at the timeout); the journal of the previous boot ends with "Reached target
-poweroff.target".
-
-**Quitting.** `applicationShouldTerminate` used to answer "cancel", which also cancels a
-logout or shutdown of the Mac. It now answers "later" and confirms when the guest has
-stopped. Two traps: timers must be in the common run loop modes to fire during that wait,
-and `NSApp.terminate` must not be called from a block on the main dispatch queue, because
-it waits inside itself and nothing else on that queue runs (the quit signal did that; the
-guest stopped but the app never noticed). A real logout of the Mac is not tested yet.
-
-**Clock.** The guest clock stops while the VM is paused. On every resume, and when the
-agent connects, the app sends `time <seconds>` and the agent sets the clock if it is more
-than half a second off. Measured with `kill -TSTP`: 25.0 s and 12.0 s pauses corrected at
-the moment of resume.
-
-**A real sleep, 2026-12-06.** Carlos closed the lid with a VM running and opened it again.
-The Mac's power log shows "Clamshell Sleep" at 19:43:27 and a full wake at 19:43:39. The
-VM's log: "Host is going to sleep: VM paused" at 19:43:22, "Host woke up: VM resumed" at
-19:43:39, then `time ok +16.899`: the guest clock was 16.9 s behind and was set right. A
-sleep of a night is still to be tried.
-
-## Fresh-instance check
-
-A second instance, `fresh`, was created from the committed code to prove that cloud-init
-delivers the guest fixes that the `default` instance had received by hand.
-
-| Check | Result |
-| --- | --- |
-| VM start to reboot after the desktop install | 5 min 17 s (9 min on the first instance; the difference is download speed, not measured further) |
-| Boot after the install | 3.2 s |
-| `systemd-networkd-wait-online` | disabled |
-| Scale helper | installed, running in the greeter, login screen drawn at 200% on a 2560x1600 mode |
-| Audio rule | installed; the greeter session has a VirtIO sink and a VirtIO source |
-| `/mnt/host` | mounted (virtiofs) |
-| cloud-init | `status: done`; the only errors in its log are tmpfiles warnings about users that packages create later |
-
-Not checked on `fresh`: logging in, and the scale helper inside a user session.
-`gnome-initial-setup` is removed but its configuration files remain (`rc` state).
-
-## Prototype: a virtio-gpu device implemented by the app
-
-macOS 27 added an API for Virtio devices implemented by the host app
-(`VZCustomVirtioDeviceConfiguration` and related classes). The public headers still have no 3D
-acceleration for Linux guests, so this API is the only route to it on the Apple engine.
-`CustomGPU.swift` is a first step on that route: a virtio-gpu device with the 2D command set
-only, where the guest still renders in software, plus an accelerated mode described below.
-
-Tested on macOS 27.0 with the `fresh` instance (Ubuntu 24.04), settings `customGPU` and
-`customGPUOnly`:
-
-- The stock Linux `virtio_gpu` driver binds to the device (`Initialized virtio_gpu` in
-  `dmesg`). No extra entitlement was needed. The EFI firmware also drives it during boot.
-- Next to the framework's device it shows up as a second card (`card1`), and GDM treats it as
-  a second monitor.
-- With `customGPUOnly`, the boot console and the GDM login screen are drawn in the main
-  window from the frames the app receives, cursor included.
-- Input needs the framework's display. With no `VZVirtioGraphicsDeviceConfiguration` in the
-  VM, `VZVirtualMachineView` forwarded nothing: 0 bytes on the guest's keyboard and pointer
-  event devices during test clicks and keystrokes, with the view at alpha 0 on top and also
-  fully visible underneath. With the framework display attached, the same test gave 288 and
-  3048 bytes. An earlier note here that the pointer worked was wrong: the arrow seen in the
-  screenshots came from the test tooling.
-- So the framework display stays attached as the input channel, the app's frame view sits
-  on top of `VZVirtualMachineView` and passes mouse events through, and the guest is told to
-  ignore the framework display with the kernel parameter `video=Virtual-1:d` (set by hand
-  on the test instance, in `/etc/default/grub.d/99-custom-gpu.cfg`). In that setup a click
-  on the login screen selected the user, and the pointer was in the right place.
-
-Keyboard events were then confirmed the same way (288 bytes for two test keystrokes). A
-logged-in session was tested with automatic login. Typing real text by hand is not verified.
-
-Missing in the prototype: resize (the display is fixed at 1920x1200), EDID, pause and
-save/restore handling.
-
-The API has limits for other device types: there is no callback for guest writes to the
-device configuration, so a device that depends on them (virtio-input, for one) cannot be
-built this way. That is why input still goes through the framework's view and display.
-
-### OpenGL acceleration (virgl)
-
-With `customGPU3D` the device also offers the virgl feature and two capsets. The guest's Mesa
-then sends OpenGL command streams instead of pixels, and
-[virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer) (open source) replays
-them on the Mac's GPU. It is built from source by `scripts/build-virglrenderer.sh` with the
-patches in `patches/`; the Homebrew build fails on some shaders (below). `Sources/CVirgl` is a small C layer around it; the
-command handling follows QEMU's `virtio-gpu-virgl.c`.
-
-How it fits together:
-
-- virglrenderer runs on Apple's own OpenGL (4.1 core, which is a layer over Metal). The app
-  gives it CGL contexts through its callbacks. No ANGLE, no Mesa on the host.
-- OpenGL contexts belong to a thread, and the framework calls the device on a dispatch queue,
-  so all the work is passed to one fixed thread.
-- Commands that carry a fence are answered only when the GPU has caught up. A 2 ms timer
-  polls virglrenderer while any are waiting.
-- A frame is shown by reading the scanout texture back (`glReadPixels`) in a separate context
-  that shares objects with virglrenderer's, then handing a `CGImage` to the layer.
-
-Measured on macOS 27.0, Apple M5, guest Ubuntu 24.04 with Mesa 25.2.8, display 1920x1200:
-
-- `eglinfo`: renderer `virgl (Apple M5)`, OpenGL ES 3.0, OpenGL 2.1 compatibility profile.
-- GNOME Shell (Wayland) starts on it and draws the login screen and the desktop correctly.
-- `glmark2-es2-wayland`, 800x600, full default run, accelerated against software
-  (`LIBGL_ALWAYS_SOFTWARE=1`, llvmpipe on 4 cores; the compositor stays accelerated). All
-  33 scenes ran in both. A selection:
-
-  | Scene | virgl | llvmpipe |
-  | --- | --- | --- |
-  | build | 1234 FPS | 1052 FPS |
-  | texture (linear) | 1261 FPS | 1585 FPS |
-  | shading (phong) | 1225 FPS | 441 FPS |
-  | bump (high-poly) | 1187 FPS | 258 FPS |
-  | desktop (blur) | 859 FPS | 147 FPS |
-  | jellyfish | 1214 FPS | 264 FPS |
-  | terrain | 271 FPS | 15 FPS |
-  | refract | 952 FPS | 44 FPS |
-  | **Score** | **1132** | **662** |
-
-- Idle desktop: the app and the VM process stay under 1% host CPU.
-- App memory went from 155 MB at start to about 550 MB after two full benchmark runs, then
-  held (563 MB after two more short runs). Most of it is GPU memory and malloc.
-- The 2D mode still works after these changes (checked with a logged-in session).
-
-Two problems found and fixed on the way:
-
-- Shaders that set the `gl_FragCoord` origin failed to compile, because virglrenderer
-  required `GL_ARB_fragment_coord_conventions`, which Apple's OpenGL does not list although
-  GLSL 1.50 has the feature. After that the guest program's context was in error and every
-  draw failed. `patches/virglrenderer-0001-apple-opengl.patch` drops the
-  requirement when the extension is missing.
-- Frame rates fell to 20-130 FPS once the Mac's screen was locked. Fenced commands were
-  answered from a 2 ms timer, and the system delayed it. Fences are now also checked after
-  every batch of commands, the timer is strict with no leeway, and the app holds a
-  latency-critical activity so App Nap leaves it alone.
-
-Known problems:
-
-- (Then:) the guest got OpenGL ES 3.0 and desktop OpenGL 2.1 only, and no Vulkan. Both
-  changed later; see "OpenGL 4.1 in the guest" and the Vulkan spike.
-- Xwayland reports context errors (`vrend_clear_surface: Illegal surface`, GL error 1280) and
-  the guest kernel logs a few failed commands (`response 0x1200`) at session start. No visible
-  effect was seen.
-- Nothing paces the guest: under load it presents several hundred frames per second, each one
-  read back and copied. A zero-copy path (IOSurface) and frame pacing are not done.
-- `sudo poweroff` from a logged-in session sometimes did not finish in 60 s (twice, once in
-  each mode); other times it took 4 s. This looks like the shutdown problem noted above for
-  the stock device, not something the prototype adds, but that is not confirmed.
-- The guest can send any command stream to virglrenderer in the app's process. That is not
-  a security boundary.
-
-State of the `fresh` test instance: automatic login is on (`/etc/gdm3/custom.conf`), the
-kernel parameter `video=Virtual-1:d` is set, and `mesa-utils` and `glmark2` are installed.
-
-Debugging aid: `kill -USR1 <pid of the app>` writes the current frame to `frame.png` in the
-instance directory. It works when the screen is locked and the window cannot be captured.
-
-## Manager, installer and shared folders
-
-Done after the GPU prototype, with the screen locked and nobody at the Mac, so the checks
-below are from logs, SSH and pictures rendered off screen, not from looking at windows.
-
-**Process model.** The app is the manager. Each VM is a process of a second app nested in
-the bundle (`Contents/Helpers/TopworkVM.app`, same binary, its own bundle
-identifier), so a VM has its own Dock icon and outlives the manager. The manager finds
-running VMs through `vm.pid` and stops them with SIGTERM, which the VM process turns into a
-guest shutdown. Starting a VM that already runs brings its process forward and exits.
-
-**No outside tools.** `QCOW2.swift` converts the cloud image; its output for the 24.04 image
-is byte-identical (sha256) to `qemu-img convert -O raw`. libepoxy is copied into
-`Contents/Frameworks` and the binaries find it by rpath; virglrenderer is linked statically.
-`otool -L` on the app inside the disk image shows only system libraries and that one.
-Not tested on a second Mac, and not on one without Homebrew.
-
-**Signing.** Ad hoc. A Developer ID and notarization are needed before a downloaded copy
-opens without the Gatekeeper step in the README.
-
-**SwiftUI without Xcode.** The `@State` macro needs a compiler plugin that the Command Line
-Tools do not ship, so all view state is in `ManagerModel` (`@Published`).
-
-**`gpuAcceleration`.** One setting for the accelerated device in the main window. For such
-instances cloud-init adds `video=Virtual-1:d` to the kernel command line. The frame view
-stays hidden until the Linux virgl driver draws, because the firmware and text console are
-on the framework's display. The guest display follows the window: after a resize the device
-raises the display-changed event and Mutter picked the new mode (2560x1600 to 2000x1400,
-scale kept at 2).
-
-**End-to-end test (`test1`).** Created through the manager's code path with a shared folder:
-install took about 13 minutes, the guest rebooted with the kernel parameter, files written
-in the shared folder were visible on both sides, `~/Host` pointed at it, Shut Down took 5 s,
-and a restart came back up on the accelerated device.
-
-Not verified: clicking through the manager by hand (it was only rendered to pictures),
-typing in an accelerated VM by hand, the clipboard in accelerated mode, and the
-progress display of the first start in a VM window.
-
-## Ubuntu 26.04
-
-Ubuntu 26.04.1 (kernel 7.0.0-44, GNOME 50, Mesa 26.2.4, WirePlumber 0.5.13) installs and
-runs with the same cloud-init setup after two changes. Checked on a fresh install of each
-release (`check2604`, `check2404`), unattended, with commands over SSH.
-
-**The scale helper was not started.** GNOME 50 runs the login screen and the session under
-systemd only, and the autostart entry (which carries `X-GNOME-Autostart-Phase`) is not
-started on the login screen any more; the login screen came up at 100% on a 2560x1600
-display. A systemd user unit wanted by `graphical-session.target` fixes that, on the login
-screen (user `gdm-greeter`) and after login. It does not help 24.04, whose login screen
-never reaches that target, so both the autostart entry and the unit are installed and the
-helper claims a bus name so that only one copy runs per session. Whether 26.04 would also
-start the autostart entry after login was not tested separately.
-
-**The microphone rule was ignored.** WirePlumber 0.5 dropped the Lua configuration. The
-same rule in the new format (`wireplumber.conf.d/…conf`) brings the capture device back.
-Only that the device appears was checked on 26.04, not a recording.
-
-Also checked on 26.04: the built-in qcow2 converter accepts the image, GPU acceleration
-(`virgl (Apple M5)`, OpenGL ES 3.0, glmark2-es2-wayland score 1172 for build, texture,
-shading and terrain), clipboard in both directions with GPU acceleration on (`pbcopy` to
-`xclip -o`, `xclip -i` to `pbpaste`), shared folder both ways, the display following the
-window (2560x1600 to 2000x1400, scale stays 2), the guest agent, and shutdown from the app
-in 4 s. The install took about 10 minutes.
-
-`neofetch` is not in the 26.04 archive; `fastfetch` is.
-
-## Spike: Vulkan in the guest (Venus)
-
-Question: can the guest get Vulkan from the Mac's GPU through the app's virtio-gpu device?
-Answer: yes. In an Ubuntu 26.04 guest, `vulkaninfo` reports
-
-```
-deviceName = Virtio-GPU Venus (Apple M5)    apiVersion = 1.4.343
-driverName = venus                          driverInfo = Mesa 26.2.4
-```
-
-and `vkcube --c 300` (Wayland) runs its 300 frames and exits with status 0. At that point the desktop itself broke while the Vulkan features were on; that is fixed,
-see the update below. Done unattended, over SSH.
-
-How it is put together:
-
-- **Host Vulkan driver:** MoltenVK 1.4.2 from Homebrew (Vulkan 1.4 on Metal), copied into
-  the app bundle, where virglrenderer loads it by name.
-- **virglrenderer:** the main branch (commit 7b0f9d6), not 1.3.0. Only main can run Venus on
-  macOS: the render server as a thread in the app's process (`-Drender-server-mode=thread`)
-  and memory shared by pointer instead of by Linux file descriptors.
-  `scripts/build-virglrenderer-venus.sh` builds it into `vendor/venus`, and
-  `UBUNTU_ON_MAC_VENUS=1 make build` builds the app against it. The normal build is
-  unchanged and still uses 1.3.0.
-- **Device:** with `"customGPUVulkan": true` in `config.json` the device offers
-  `VIRTIO_GPU_F_RESOURCE_BLOB` and `VIRTIO_GPU_F_CONTEXT_INIT`, an 8 GB host-visible shared
-  memory region (ID 1), and the VENUS capset (4). New commands: `RESOURCE_CREATE_BLOB`,
-  `RESOURCE_MAP_BLOB`, `RESOURCE_UNMAP_BLOB`, `SET_SCANOUT_BLOB`, context creation with a
-  capset, and fences on per-context timelines.
-- **Apple's API is enough.** `VZVirtioSharedMemoryRegionConfiguration` advertises the region
-  (the guest kernel logs `Host memory window: 0x400000000 +0x200000000`) and
-  `VZVirtioSharedMemoryRegion.mapMemory` maps a host pointer into it. It must be called on
-  the device queue (it asserts), and pointer, offset and size must be multiples of 16 KB.
-
-**The page-size problem is real, and already solved upstream.** The guest kernel hands out
-offsets in the region in 4 KB steps. The first blob (135168 bytes at offset 0) mapped; the
-second, at offset 0x21000, was refused: "The offset must satisfy alignment requirement of
-16384 bytes". The upstream fix is the feature `VIRTIO_GPU_F_BLOB_ALIGNMENT`: the device
-states an alignment, the kernel passes it on (Linux 7.2 and later, per the research; not
-checked here), and Mesa rounds blob sizes up to it. Ubuntu 26.04's Mesa 26.2.4 already has
-that code (`gpu->blob_alignment` in `vn_renderer_virtgpu.c`); its 7.0 kernel does not
-report the value, so the alignment stays 1. For the spike the Venus driver alone was rebuilt
-in the guest from the Ubuntu source package with that default changed to 16384, installed in
-`/opt/venus16k` and selected with `VK_ICD_FILENAMES`. With it every mapping was aligned and
-succeeded. So a stock Ubuntu should work once its kernel is 7.2 or later and the device
-offers the feature (not implemented yet); until then the guest needs a one-line Mesa change
-or another kernel. A 64 KB-page kernel was not tried.
-
-**Update, 6 December 2026: the desktop and Vulkan now run together, on a stock guest.**
-`vkcube` draws on the GNOME desktop at the display's 60 frames/s, with no device errors
-(frame dump checked, over SSH; nobody has looked at it on the screen).
-
-- **Why the desktop went black.** Not blobs. `virgl_renderer_fill_caps` asks Apple's OpenGL
-  for values it does not know and leaves `GL_INVALID_ENUM` pending in the current context.
-  virglrenderer checks `glGetError` after every guest command and, once it sees an error,
-  refuses that context for good (hence "failed to dispatch END_TRANSFERS: 22" for a command
-  that does nothing). Without context types the guest fetches the capset before it has a
-  context, so the error landed where nobody looked. With `VIRTIO_GPU_F_CONTEXT_INIT` it
-  fetches it later, and the error landed in gnome-shell's context. `vg_fill_caps` now
-  clears the errors. `TOPWORK_GL_PROBE=1` logs which device command leaves a GL
-  error; that is how this was found.
-- **`VIRTIO_GPU_F_BLOB_ALIGNMENT` (bit 5) is offered**, with `blob_alignment` = 16384 in the
-  device configuration (offset 16). Linux has the feature from 7.2 (checked in the kernel
-  source: absent in 7.1, present in 7.2 and 7.3).
-- **Stock Ubuntu 26.04 works with kernel 7.3.** `linux-image-7.3.0-10-generic` from
-  `resolute-proposed` logs `+blob_alignment`, and the unmodified Mesa 26.2.4 then places
-  every blob on a 16 KB boundary. No patched driver, no `VK_ICD_FILENAMES`. On the 7.0
-  kernel the patched driver in `/opt/venus16k` is still needed.
-- The config space has to keep its size: `updateDeviceSpecificConfiguration` throws if a
-  later update is shorter than the one the device was created with.
-
-**Update, later on 6 December 2026: Vulkan is an option of the app.**
-
-- **One build.** `scripts/build-virglrenderer.sh` now builds virglrenderer's main branch
-  (commit 7b0f9d6) with Venus for every build; 1.3.0 and `UBUNTU_ON_MAC_VENUS` are gone.
-  MoltenVK is copied into the bundle next to libepoxy. OpenGL on the newer renderer is no
-  slower: glmark2 (build, texture, shading) scored 1432, against 1172 for the full run on
-  1.3.0 earlier (different scene sets, so only "not worse").
-- **Setting `vulkan`**, a toggle in the New sheet, available with GPU acceleration on Ubuntu
-  26.04, fixed at creation. `customGPUVulkan` stays as the developer switch for VMs created
-  without it. The Vulkan backend only starts for VMs that have one of the two.
-- **Guest kernel.** With `vulkan`, cloud-init adds `resolute-proposed` (pinned at priority
-  100) and installs `linux-image-generic-hwe-26.04-edge` from it, which today is 7.3.0-10,
-  plus `vulkan-tools`.
-- **Checked on a fresh VM** (`--create vk2604 --release=resolute --vulkan`): install took
-  about 11 minutes and came up on 7.3.0-10 with `+blob_alignment`; no package is upgradable
-  from `-proposed`; `vulkaninfo` shows "Virtio-GPU Venus (Apple M5)" with the stock Mesa;
-  `vkcube` on the desktop at 60 frames/s, 0 device errors, every mapping aligned; virgl
-  OpenGL and the shared folder work; the virtio sound sink and source are there. Over SSH
-  the Vulkan device only shows while a desktop session is logged in (device permissions
-  come with the seat), so the test VM was switched to automatic login.
-
-Open problems, in order of importance:
-
-1. **OpenGL on Vulkan (Zink) does not lift the OpenGL 2.1 limit**, on either host driver.
-   See "KosmicKrisp" below.
-2. **Only `vkcube` and `vulkaninfo` were run.** No conformance run, no real application, no
-   benchmark, no long run, and nobody has looked at it on the screen.
-3. **The kernel comes from `-proposed`**, so it is a kernel still in testing, and the
-   metapackage will follow whatever lands there. When 7.2 or later reaches
-   `resolute-updates` the extra pocket should go.
-4. virglrenderer is an unreleased commit, and MoltenVK comes from Homebrew as built there.
-5. As with OpenGL, the guest's commands run inside the app's process. Not a security
-   boundary.
-6. `customGPUVulkan` on a guest with an older kernel: the desktop works, Vulkan programs
-   fail when a mapping is refused.
-
-### KosmicKrisp instead of MoltenVK (tried, not adopted)
-
-KosmicKrisp is Mesa's Vulkan driver on Metal. Homebrew's `mesa` (26.3.1) ships it for macOS
-26 and later, so nothing had to be built. virglrenderer opens `libvulkan.dylib` before
-`libMoltenVK.dylib`, so for the test the Homebrew Vulkan loader was copied into the bundle's
-Frameworks under that name and the VM process started with `VK_ICD_FILENAMES` pointing at
-`kosmickrisp_mesa_icd.aarch64.json`. `vmmap` confirmed `libvulkan_kosmickrisp.dylib` loaded.
-Guest: `vk2604`, stock Mesa 26.2.4, kernel 7.3.
-
-- `vkcube` on the desktop: 60 frames/s, 0 device errors. Same as MoltenVK.
-- `nullDescriptor` is there, so Zink gets past the check that stops it on MoltenVK.
-- Zink through X11 (`MESA_LOADER_DRIVER_OVERRIDE=zink glxinfo`) works: "zink Vulkan 1.4
-  (Virtio-GPU Venus (Apple M5) (MESA_KOSMICKRISP))". But it offers **OpenGL 2.1**, no core
-  profile: the Vulkan device has no `geometryShader`, no `VK_EXT_transform_feedback` and no
-  `fillModeNonSolid`, which OpenGL 3 needs. Those are gaps of Metal itself.
-- Zink on Wayland EGL fails to create its screen and falls back to llvmpipe (the device has
-  no dma-buf or DRM-modifier extensions; cause not confirmed).
-- Speed, glmark2 on X11 (build, texture, shading, terrain): Zink 730, virgl 1425.
-
-So Zink on KosmicKrisp gives the same OpenGL version as virgl at half the speed. No reason
-to switch: MoltenVK stays, and nothing of this test is in the build. Homebrew's `mesa` and
-its dependencies are still installed on the development Mac.
-
-Test VMs: `vk2604` (created with the option, automatic login on) and `check2604` (the spike
-VM: kernel 7.3 added by hand, the old patched driver still in `/opt/venus16k`).
-
-## Empty Firefox and GTK 4 windows (OpenGL ES 3.0)
-
-Reported by the user on 0.1.0: Firefox showed no working window. Reproduced from frame
-dumps on both releases: the Firefox window was transparent with a few white rectangles on
-a 512-pixel grid, and Ptyxis (GTK 4) was invisible unless started with `GSK_RENDERER=cairo`.
-glmark2 (OpenGL 2.1) and software-drawn windows were fine, and the device and virglrenderer
-logged no errors, with `TOPWORK_GL_PROBE=1` too.
-
-What the broken programs share is OpenGL ES 3.0. virglrenderer reports GLSL level 410 on
-Apple's OpenGL 4.1, so the guest offers ES 3.0 and OpenGL 3+ core next to OpenGL 2.1
-compatibility. Firefox's snap carries its own Mesa (26.0.3), which is why 24.04 had it as
-well. With `MESA_GLES_VERSION_OVERRIDE=2.0` in the guest Firefox drew correctly.
-
-First fix (0.1.0 plus one commit): `vg_fill_caps` set the GLSL level in the capset to 120, so every guest was offered
-OpenGL 2.1 and ES 2.0 only, with no change in the guest. Checked after the change: Firefox
-on 24.04 and 26.04 and Ptyxis on 26.04 draw correctly; glmark2 is as fast as before (1308
-on three scenes).
-
-That limit was a stopgap and is gone (2026-12-06). There were three separate faults, all
-in how virglrenderer drives Apple's OpenGL, and `patches/virglrenderer-0001-apple-opengl.patch`
-now fixes each one:
-
-1. **Shaders did not compile.** For ES 3.0 and newer guests virglrenderer writes host
-   shaders as `#version 140` plus `#extension GL_ARB_uniform_buffer_object : require` and
-   the like. Apple's compiler rejects an `#extension` line for anything it does not list,
-   and it lists nothing that is already part of its core version. On such a host the patch
-   writes the host's own GLSL version and leaves out extensions the host does not list.
-   This alone made GTK 4 windows draw.
-2. **Integer vertex attributes arrived as garbage.** virglrenderer declares an integer
-   attribute as an integer in the host shader only when the host's vendor string is "ARM",
-   and only records which attributes are integers on hosts with vertex attribute binding
-   (OpenGL 4.3). Elsewhere it sets the attribute up with `glVertexAttribIPointer` but
-   declares a float input and reads the bits back; Mesa and others let that through,
-   Apple does not. Firefox's WebRender passes every primitive's data address as an integer
-   attribute, so each lookup missed and the page came out empty while its debug overlay,
-   which does not use them, drew fine. The patch records the integer masks without
-   attribute binding and turns integer inputs on for Apple.
-3. **Ending a paused transform feedback with no program bound crashes inside Apple's
-   OpenGL** (`glEndTransformFeedback_Exec`, null read at 0x40), which took the VM process
-   down. It happens when the guest destroys a stream output target. The patch skips the
-   call when no program is current.
-
-Found with a 200-line ES 3.0 program in the guest that draws into a framebuffer object on
-a surfaceless EGL display and reads one pixel back per feature; 23 probes pass now.
-
-Checked with the default build on `check2404`, `check2604` and `vk2604`: desktop, Firefox
-with hardware WebRender and a WebGL 2 page, Ptyxis, glmark2 (1186, 1310, 1418 on three
-scenes), `vkcube` on the Vulkan VM. The 141 ES 3 tests of piglit: 36 pass, 2 fail
-(`varying-struct-centroid`, `nv_read_depth`), the rest are skipped.
-
-`TOPWORK_GL_LEGACY=1` in the VM process's environment holds the guest at OpenGL 2.1 and
-ES 2.0 again, to tell an ES 3.0 problem from another one.
-
-What was not delivered at that point: desktop OpenGL above 2.1 (next section), and on
-24.04 Xwayland still logs `vrend_clear_surface: Illegal surface 0` at session start, with
-no visible effect.
-
-## OpenGL 4.1 in the guest
-
-The guest offered only OpenGL 2.1 on the desktop side because it lacked
-`EXT_framebuffer_multisample`, which OpenGL 3.0 requires: virglrenderer tests which
-formats can be multisampled with `glTexStorage2DMultisample` (OpenGL 4.3) whenever the
-host has texture storage, and Apple has texture storage but not that call. With the test
-and the allocation falling back to `glTexImage2DMultisample`, the guest reports
-**OpenGL 4.1, core and compatibility profiles**, next to ES 3.0.
-
-Offering it exposed more faults. Each was found with piglit in the guest, with its
-verbose output streamed to the Mac over ssh so the last line names the test when the VM
-process dies. All are fixed in `patches/virglrenderer-0001-apple-opengl.patch`:
-
-1. **Blit shaders did not compile**: they say `#version 130`, which Apple's core profile
-   does not have. They are now 1.50 on such a host, without the `#extension` line for
-   multisample textures.
-2. **A buffer texture bound to texture unit 65 or above makes the next buffer upload or
-   map crash** inside Apple's OpenGL (`gleDirtyBufferObjectCurrentBindPoints`, null read).
-   Apple reports 80 units and virglrenderer binds textures for setup on the last one.
-   Reproduced in 60 lines of plain OpenGL on the Mac; units 0 to 64 are fine. The
-   renderer now treats the host as having 64 units.
-3. **A buffer texture over more texels than `GL_MAX_TEXTURE_BUFFER_SIZE` (2^28) aborts**
-   (`failed assertion desc.width <= GLR_TEXTURE_BUFFER_MAX_WIDTH`). Without
-   `glTexBufferRange` (4.3) the whole buffer is attached, so such a buffer is now left
-   out and reads as zero.
-4. **A geometry shader with no `EmitVertex` at all crashes in the draw call**, also in
-   plain OpenGL on the Mac. One that emits nothing only at run time is fine. Such draws
-   are skipped; they draw nothing anyway.
-5. **Every tessellation program was refused by the guest**: the limits on tessellation
-   outputs were only asked for inside the block for atomic counters (OpenGL 4.2), so the
-   guest was told zero.
-
-`VIRGL_DUMP_SHADERS=1` in the VM process's environment writes every host shader to
-`vm.log` (the renderer's own debug flags are compiled out of release builds, and its log
-file is buffered, so it loses the end when the process dies).
-
-Checked with the default build (2026-12-06):
-
-- piglit, the 9,196 tests of the `gpu` profile that match OpenGL 3.0 to 4.1, GLSL 1.30 to
-  4.10, uniform buffers, instancing, multisampling, geometry and tessellation shaders,
-  buffer textures, sampler objects, primitive restart: **7,334 pass, 1,366 fail, 496
-  skipped, and the VM process survives the whole run.** Before the fixes it died within
-  the first 230 tests. The failures: about 1,000 are double-precision arithmetic (GLSL
-  4.00 and 4.10), 145 in GLSL 1.30 (clip distances, where a generated shader uses
-  `clip_dist_temp` undeclared, and interpolation of the old colour variables), 111
-  multisample tests, 47 tessellation tests (wrong colours, not looked into).
-- Stellarium asks for 3.3 core, gets a 4.1 core context, and draws its sky and landscape.
-- SuperTuxKart (built for ES 3.0 on arm64) runs a race at 116 frames per second on
-  average, with its advanced pipeline.
-- `check2404`, `check2604`, `vk2604`: desktop, Firefox with a WebGL 2 page, glmark2 on a
-  4.1 context (1403, 1295 to 1368, 1417 on three scenes), the 23 ES 3.0 probes, `vkcube`.
-
-What is not delivered:
-
-- **OpenGL 4.2 and later**: Apple's OpenGL ends at 4.1. No compute shaders, no shader
-  storage buffers; Blender (4.3) does not run.
-- **Double-precision shader arithmetic gives wrong results** in many cases.
-- **A guest program can still take its VM down.** Three of the faults above were crashes
-  or aborts inside Apple's OpenGL on valid requests, and there is no reason to think they
-  were the last. Separately, piglit's whole `gpu` profile once hung the GPU ("Caused GPU
-  Hang Error"), on which Apple's OpenGL calls `abort()`; which test did it is not known.
-  Only drawing in a process of its own would contain these.
-
-## Port forwarding
-
-Asked for by the user for the release after 0.1.0: a way to expose ports of the guest for
-people working on web apps, configurable in the manager.
-
-How it works: the VM's process listens on the Mac's port (`PortForwarder.swift`), connects
-to vsock port 5001 in the guest for each connection, sends `connect <port>`, and the guest
-agent connects to that port on the guest's loopback address, answers `ok` and copies both
-ways. The vsock route was chosen over the guest's NAT address because development servers
-listen on `localhost` only by default, and the NAT address does not reach those. The NAT
-address (from `/var/db/dhcpd_leases`, as `scripts/guest-ip.sh` does) is the fallback when
-nothing listens on vsock 5001, which is the case in VMs made with 0.1.0.
-
-The rules are the `portForwards` key of `config.json`. The VM's process watches its
-instance directory and applies changes while running, so the manager only has to save the
-file; it reads back `port-forwards.json` to show a port that could not be opened. A signal
-was not used for this because a VM process of an older version would die of it.
-
-Checked on 2026-12-06 (screen locked, so with `curl` on the Mac and the manager's
-`--snapshot`, not by clicking):
-
-- `pf2604`, created new with this version: a server on `127.0.0.1:8001` in Ubuntu answers
-  at `localhost:18101` on the Mac, added with `--forward` while the VM was still installing.
-- `check2604` and `check2404` with the old agent: a server on all addresses answers, one
-  on `127.0.0.1` does not; after installing the new agent by hand both do.
-- 200 MB through each route arrives with the same SHA-256, at about 500 MB/s. 40 requests
-  at once all answer. `[::1]` works. A rule with `anyAddress` answers on the Mac's LAN
-  address and one without does not.
-- Changing `config.json` while running: removed ports close, new ones open, a changed
-  guest port takes effect. A Mac port in use and port 80 on `localhost` are reported in
-  `port-forwards.json` with the reason.
-
-Not done: UDP; the Add and remove buttons were not clicked by hand (they call the same
-model functions as `--forward` and the config edits above); a client connecting to a
-closed guest port sees the connection close after it opened, not a refusal.
-
-## Desktop base image
-
-Installing the desktop took 10 to 13 minutes on the first boot of every new VM, almost all
-of it apt inside the guest; the cloud image itself was already cached. Now it is done once
-per Ubuntu release.
+| `config.json` | Settings (next table). Watched by the VM helper for port forwarding changes |
+| `disk.raw` | Disk, a sparse raw image |
+| `seed.iso` | cloud-init seed (NoCloud) |
+| `efivars` | EFI variable store. Created once and reused, so boot entries persist |
+| `machine-id` | Generic machine identifier of the framework |
+| `vm.pid` | Process ID of the VM helper while it runs |
+| `vm.log` | Log of the VM helper |
+| `guest-password-hash` | SHA-512 crypt hash of the password, mode 0600 |
+| `guest-password` | Clear-text password, only for a virtual machine whose password was generated by Topwork |
+| `port-forwards.json` | State of the forwarded ports, written by the VM helper |
+| `desktop-shown` | Present while the desktop window is shown |
+| `fault` | Written when the renderer stalls (section 6) |
+| `frame.png`, `frame-view.png` | Frame dumps written on SIGUSR1 |
+| `share/` | Default shared folder |
+| `apps/` | `programs.tsv`, one PNG icon per program, `launchers/` |
+| `apps-requests/` | One file per request to the VM helper |
+| `apps-request` | Single request file, still read for the test verbs |
+
+The cache directory is `~/Library/Caches/Topwork`: cloud images, desktop base images
+(`<release>-desktop-base-<version>.raw`) and the serial console log of the base image build
+(`<release>-desktop-base.log`).
+
+### Settings in `config.json`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `cpus`, `memoryMiB` | | Size of the virtual machine |
+| `diskGiB`, `release` | | Applied only when the disk is created. `release` is the Ubuntu code name (`noble`, `resolute`) |
+| `diskPath`, `seedPath` | unset | Existing disk and seed. With both set, nothing is downloaded or provisioned |
+| `sharedFolders` | `[]` | Folders of the Mac shared with the guest |
+| `portForwards` | `[]` | Port forwarding rules |
+| `macAddress` | generated | Kept stable so that the guest keeps its DHCP lease |
+| `retina` | `true` | `true`: one guest pixel per screen pixel, GNOME scaled to 200%. `false`: one guest pixel per point, stretched by the host |
+| `microphone` | `true` | Audio input stream. The macOS permission is requested when the virtual machine starts |
+| `gpuAcceleration` | `false`; on for machines created in the manager on macOS 27 | The virtio-gpu device of Topwork with virgl as the main display. Chosen at creation |
+| `vulkan` | `false` | Vulkan through Venus. Requires `gpuAcceleration` and Ubuntu 26.04. Chosen at creation |
+| `usbPassthrough` | `false` | Experimental USB controller and USB menu |
+| `programsIdleMinutes` | `0` | Idle shutdown of a machine started for its programs; 0 disables it |
+| `customGPU` | `false` | Developer switch: the device in 2D mode, shown in a second window |
+| `customGPUOnly` | `false` | Developer switch, with `customGPU`: the device in the main window |
+| `customGPU3D` | `false` | Developer switch, with `customGPU`: virgl |
+| `customGPUVulkan` | `false` | Developer switch: Vulkan features for a machine created without `vulkan`. The guest kernel is then the responsibility of the developer |
+
+`gpuAcceleration` implies the three `customGPU*` switches. The guest side of `retina` is
+fixed at creation; a later change also requires `1` or `2` in `/etc/topwork/scale` in the
+guest.
+
+## 3. Image preparation and creation of a virtual machine
+
+A virtual machine is created in three steps: the Ubuntu cloud image is downloaded and
+converted, a desktop base image is built once per Ubuntu release, and each new disk is a
+copy of the base image with its own cloud-init seed.
+
+### Cloud image conversion
+
+- `QCOW2.swift` is used to convert the cloud image to raw, so that `qemu-img` is not
+  required. The output for the 24.04 image is byte-identical (SHA-256) to
+  `qemu-img convert -O raw`. The 26.04 image is accepted.
+- `--convert-qcow2 <image> <raw>` runs the converter alone.
+- `VZDiskImageStorageDeviceAttachment` also opens ASIF images (Apple sparse image, magic
+  `shdw`) directly on macOS 27.
+
+### Desktop base image
 
 - `ImagePreparer.desktopBaseImage` converts the cloud image to a 12 GiB raw disk and boots
-  it with `BaseImageBuilder`: a VM with disk, seed, network and a serial console, no
-  display. Its seed (`guest/template-user-data.yaml`) installs the packages, creates no
-  user, empties `/etc/machine-id`, writes `TOPWORK-BASE-OK` to the serial console and powers
-  off. The app looks for that line before it keeps the disk as
-  `<release>-desktop-base-1.raw` in the cache folder. The guest's console is kept beside it.
-- A new VM's disk is a `clonefile` copy of the base image (APFS: made at once, sharing
-  blocks until they change), grown to the size asked for. Its own seed has a new instance
-  id, so cloud-init treats it as a new machine: user, password, keys, host name, files,
-  and the reboot. The packages are already there.
-- If a second VM is created while the base image is being built, it waits for the first.
-- The Vulkan option still installs its kernel on the VM's own first boot.
-
-Measured on 26.04: base image 831 s, 7.3 GB on disk. First clone: login screen about 35 s
-after the VM started; second clone: guest agent up after the reboot 25 s after `--create`.
-Checked on the clones: host name, user and groups, chosen password, SSH key, root file
-system grown to 38 GB, guest agent, different machine ids. 24.04 (noble) was run later: base image in 500 s, the clone at the login screen about two minutes after start, chosen password accepted, 38 GB file system.
-
-The disk size in the New sheet now starts at 20 GB, because a disk cannot be smaller than
-the base image.
-
-**Open: a power-off that the VM does not notice.** Seen on one fresh clone, about half a
-minute after its first boot, and probably on a second one: the app asked for a shutdown,
-the guest's journal shows a normal shutdown ending in "Reached target poweroff.target" and
-"Shutting down" 4 s later, but the VM kept running until the forced stop at 90 s, which
-then reported "Internal Virtualization error". Not reproduced on the next start of the same
-VM (4 s), after a reboot inside the guest (3 s), or on another fresh clone (under 30 s).
-The guest had already stopped its services by then, so the forced stop is unlikely to
-lose data, but the cause is not known.
-
-A later attempt to reproduce it failed: nine fresh 26.04 clones, each stopped between 5 and
-18 s after the guest's first boot, all stopped in 4 to 11 s (the 10 s ones are those asked
-at about 5 s of uptime, before the guest listens for the power button). The remaining
-difference from the two bad cases is the wait of about half a minute, when first-boot
-jobs of the clone are running. If it shows again: `sample <pid>` of the VM process while
-it hangs, and `kill -USR1 <pid>` for a picture of the screen.
-
-### Keyboard layout (Linux windows)
-
-The Linux windows type what the Mac's layout types. `MacKeymap.swift` asks the Mac's
-current layout (`UCKeyTranslate`, public Carbon API) what each of the 49 character keys
-gives alone, with Shift, with Option and with both, and writes that as an xkb keymap:
-four levels per key, Option as the level-3 key (AltGr), Mac dead keys as xkb dead keys.
-The text (about 3 kB; it includes the stock `evdev`, `complete` and `pc+us` parts by name)
-goes to wdcomp in a new message `J`; wdcomp compiles it with xkbcommon and sends it to
-every `wl_keyboard`. It is sent when a Linux window becomes the key window and again when
-the layout is changed in the Mac's menu bar. `TOPWORK_APPS_KEYMAP=0` leaves the guest's US
-layout.
-
-- **Option.** The right Option key always types (AltGr). The left one is Alt for the Linux
-  program's shortcuts, unless the layout needs Option for plain ASCII (`@ [ ] { } \ |` on
-  Spanish, German, French …); then it types too, and there is no Alt key.
-- **Caps Lock** is now sent as a press and a release for each change (before, it stayed
-  held).
-- Checked with `wev` in the guest and layouts chosen by name, without changing the Mac's
-  own (`layout <window> <input source id>` in the request file): Spanish-ISO (ñ, Ñ,
-  Option-2 @, Option-`[`, dead acute), French (a on Q, é, Shift for digits), German (z/y,
-  ü, Option-L @), US and ABC (left Option stays Alt, Option-E dead acute, Caps Lock).
-- Not checked: typing on the real keyboard, a dead key followed by a letter inside a GTK
-  program, the layout change from the menu bar.
-- Known gaps: with a layout that has no Latin letters (Russian, Greek) Ctrl-C and the
-  like will not match, since the letters are not there; the numeric keypad is not mapped;
-  the ISO key next to the left Shift is mapped but untested.
-
-## Files dropped on the window
-
-The VM window is registered for file drags and passes them to `FileSender`, which connects
-to vsock port 5002 and sends each file as `put <size> <path>` plus the bytes, then `done`.
-The receiver cannot be the system agent, which has no access to a home folder, so there is
-a second agent, `multipass-desktop-session-agent`, a systemd user unit of the graphical
-session. It writes into the Downloads folder, gives a taken name a number, turns the Mac's
-decomposed accents into composed ones, refuses paths that leave the folder, and sends a
-desktop notification. It is the place for the next stages of drag and drop.
-
-Tested with `--send` on 24.04 and 26.04: a file with spaces and `%` in its name, a folder
-with a subfolder and accented names, a 400 MB file (about one second, same SHA-256), the
-same items a second time (they get " (2)"), a path that does not exist (reported).
-Later the same day Carlos created a 26.04 VM from the base image with a password of his
-own, logged in with it, dropped files on the window with the mouse and used the shared
-folder: all worked. Whether the notification appeared was not reported.
-
-## Spike: Linux programs as Mac windows
-
-The desktop-less exploration (see the README's roadmap). Nothing here is a feature; it is
-in the build behind `--apps` so that it can be tried. State on 7 December 2026: steps 1 to
-4 of the roadmap have a working first version, checked without a screen (see "How it was
-checked"). Nobody has yet looked at the windows on a real screen.
-
-**To try it.** The VM must be running (start it from the manager) and built from this
-tree (`make build`). The guest must have been created by Topwork with GPU acceleration.
-
-    scripts/apps-setup.sh check2604          # once per VM (again after changes); ~1 min
-    A=build/Topwork.app/Contents/MacOS/Topwork
-    $A --apps check2604 list                 # installed programs: name<TAB>command
-    $A --apps check2604 rungpu 2 firefox
-    $A --apps check2604 rungpu 2 gnome-text-editor
-    $A --apps check2604 run 2 gnome-calculator     # the same without the GPU, for comparison
-
-`2` is the scale (pixels per point; 2 for a Retina screen). `apps-setup.sh` copies
-`spike/apps/` to the guest and runs `install.sh` there: build tools, a clone of Finestra at
-commit 0cf0304 with `wdcomp-gpu.patch` applied, the user added to the `render` group, and
-`wdrun.py` installed as a service of the user (`topwork-apps.service`, with lingering, so
-it starts at boot without a login). After a reboot of the VM the programs open without
-running the script again (checked). Its output: `journalctl --user -u topwork-apps`.
-
-**How it is put together.** In the guest, `wdrun.py` listens on vsock port 5003 as the
-user. The host sends `run <scale> <command>` or `rungpu <scale> <command>`; the script
-starts Finestra's compositor, wdcomp, with that program as its only client and the vsock
-connection as wdcomp's frame channel (fd 3). From there the Mac and wdcomp talk directly.
-On the Mac, `AppWindows.swift` keeps one `NSWindow` per Linux window. Messages are those
-of Finestra's `ipc.h` plus one new one (`M`).
-
-- **CPU path (`run`)**: wdcomp tells the program to draw without the GPU, copies each
-  damaged rectangle, packs it with zlib and sends it (`F`). wdcomp unchanged.
-- **GPU path (`rungpu`)**: wdcomp (patched) offers `zwp_linux_dmabuf_v1` version 4, so
-  the program draws with virgl on the app's GPU device and hands over its buffers as
-  dmabufs. wdcomp imports each one into its own handle on the render node and asks the
-  kernel which virtio-gpu resource it is (`DRM_IOCTL_PRIME_FD_TO_HANDLE`, then
-  `DRM_IOCTL_VIRTGPU_RESOURCE_INFO`). On each commit it waits for the buffer's fence
-  (`poll` on the dmabuf) and sends 34 bytes: window, resource number, the window's
-  rectangle in the buffer, scale, whether it has alpha (`M`). The app reads that resource
-  on its GPU thread (`CustomGPU.readResource`, the same read-back the desktop's display
-  uses), crops it and shows it. The buffer goes back to the program when the Mac
-  acknowledges the frame; if the program commits faster, only the newest waits.
-- The guest has two virtio-gpu devices (Apple's and the app's). wdcomp picks the first
-  render node whose driver reports 3D (`VIRTGPU_PARAM_3D_FEATURES`).
-- Frames are acknowledged at most 60 times a second per window, so a program that draws
-  as fast as it can no longer keeps a processor busy. `TOPWORK_APPS_FPS=0` in the VM
-  process's environment removes the limit.
-
-**Measured** (Apple M5, macOS 27.0, guest Ubuntu 26.04 with 4 processors, scale 2, the
-Mac's screen locked; guest CPU from `top` over 5 s, 100% = one processor; host CPU is the
-VM helper process, which includes the GPU device and the windows):
-
-| Test | Path | Frames/s | Sent by the guest | Guest CPU | Host CPU |
-| --- | --- | --- | --- | --- | --- |
-| Text editor, 4000 lines, scrolling 12 px per frame, window 800x600 pt | CPU | 60 | 12.5 MB/s | 39% (wdcomp 30, program 9) | 32% |
-| same | GPU | 60 | 2 kB/s | 3% | 37% |
-| glmark2 `shading`, 1600x1000 px | CPU | 59 | 16 MB/s | 172% (program 104, wdcomp 69) | 40% |
-| same | GPU | 60 | 2 kB/s | 6% | 45% |
-| Text editor as above | GPU, no read-back | 60 | 2 kB/s | 3% | 11% |
-
-glmark2's own score, which counts frames drawn and not frames shown: 150 on the CPU path
-(llvmpipe), 1567 on the GPU path (`virgl (Apple M5)`). So the answer to the roadmap's
-step 2 is yes: the resource number is enough, programs keep OpenGL, and the guest's work
-for showing a window falls to almost nothing.
-
-The host's cost in that table is the read-back of the whole window from the GPU into
-memory for every frame. That is gone too, see "Frames stay on the GPU" below: with it the
-text test costs the host 11% instead of 37%. (The glmark2 test stays near 40%, because the
-program draws 1500 frames a second whatever is shown; that is the cost of its drawing.)
-
-### Programs in the manager, and launcher apps
-
-Decided (2026-12-07): this is part of Topwork, one product with two ways to use a virtual
-machine, the desktop in a window or its programs in Mac windows.
-
-- **The list.** The guest's runner answers `list` with name, command and icon name of
-  every desktop entry, and `icon <name>` with the icon as a 256-pixel PNG (found in the
-  icon themes by hand and read with GdkPixbuf, which needs no display and reads SVG). The
-  VM's process fetches both when the machine starts and keeps them in the instance
-  directory under `apps/` (`programs.tsv` and one PNG per program). Icons are fetched one
-  at a time: asked for all at once, half were lost to the runner's listen queue.
-- **The manager** shows a Programs section for machines with GPU acceleration: a grid of
-  icons read from that folder, so it is there while the machine is stopped too. A click
-  opens the program.
-- **A stopped machine starts for the program.** `Topwork --apps <vm> open <command>` (and
-  the manager's click) writes the request and starts the machine with `--programs`: the
-  desktop's window is not shown, the request is taken when the process is up, and it
-  tries the guest's runner every 2 s for up to 3 minutes. Measured on check2604: the
-  calculator's window 6 s after the launch of a stopped machine. The machine then stays
-  up after the last program's window closes; it is stopped from the manager or by
-  quitting it. The manager's Show Window and a click on the Dock icon bring the desktop.
-- **Launcher apps.** "Add to Applications" (context menu) and "Add All to Applications"
-  write a small app per program into `~/Applications/Topwork`, named
-  "Calculator (check2604)": an `Info.plist`, a shell script that calls
-  `Topwork --apps <vm> open <command>` (it looks for Topwork where it was, then in
-  `/Applications`), and the program's icon set with `NSWorkspace.setIcon`. Unsigned, which
-  macOS accepts for an app made on the same Mac. Spotlight and Launchpad find them, and
-  they can be kept in the Dock. `--apps <vm> launchers` does the same from a terminal.
-- **Limit: the Dock.** The launcher only passes the request on (`LSUIElement`); the
-  windows belong to the machine's process, so while a program runs the Dock shows the
-  machine's icon, not the program's. A Dock icon per running program needs one Mac
-  process per program that holds its windows, with the frames (IOSurfaces) handed over
-  from the machine's process; that is a change of the structure and is left for later.
-- **Checked** on check2604 with the screen locked: list and icons (25 programs, 25
-  icons), a launcher opened with `open`, the machine started without its desktop window
-  (AppKit's own list of windows: desktop not visible, Calculator visible, gone after
-  close). **Not checked:** the manager's Programs section itself (nobody clicked it), the
-  launchers in Spotlight and the Dock, the icons' look. While the screen was locked the
-  window server listed windows at 0.9 of their size and kept a closed one listed, which
-  looks like its open and close animations standing still; worth one look that a closed
-  window really goes away.
-
-### Files, notifications and sound for the programs
-
-- **Launchers hold a program, not a script.** Files opened with an app arrive as an event
-  that a shell script cannot take. `Sources/TopworkLauncher` is a small AppKit program
-  (second target in `Package.swift`, signed in `Contents/Helpers/TopworkLauncher`); a copy
-  of it is each launcher's executable. Its `Info.plist` names the machine and the command
-  (`TopworkVM`, `TopworkCommand`, `TopworkApp`). It calls `Topwork --apps <vm> open …` or
-  `openfiles <command> <file>…` and ends.
-- **Open With.** The runner's `list` has a fourth column, the desktop entry's `MimeType`.
-  The launcher's `CFBundleDocumentTypes` lists the Mac types for them
-  (`UTType(mimeType:)`), rank `Alternate`, so the Finder offers "Text Editor (check2604)"
-  under Open With and never makes it the default by itself. Launchers are registered with
-  `LSRegisterURL`.
-- **Where the file is opened.** A file inside a shared folder is opened in place
-  (`VMConfig.guestPath`: `/mnt/host/…`), so saving writes to the Mac. Any other file is
-  copied to `~/Topwork` in the guest (`put <size> <name>` to the runner; a taken name gets
-  a number) and the copy is opened; what is saved there stays in the guest. Folders
-  outside shared folders are not copied.
-- **Notifications.** `wdnotify.py` runs on each session bus the programs use. Where nobody
-  answers to `org.freedesktop.Notifications` (the private bus of a program) it is the
-  service; where a desktop does (the user's bus with GNOME logged in, used by snaps) it
-  listens with `busctl monitor` to `Notify` and to GTK's `AddNotification`. Each goes as a
-  JSON line through a socket in the runtime directory to the runner, and on a kept
-  connection (`events`) to the VM's process, which posts a Mac notification
-  (`UNUserNotificationCenter`). While the desktop's window is on screen they are left to
-  the desktop. No actions, no icons, no closing from the other side.
-- **Sound.** Nothing had to change: with lingering, the user's PipeWire runs without a
-  login and owns the virtio sound card; programs started by the runner find it through
-  the runtime directory.
-- **Checked** on check2604, screen locked: `open -a "Text Editor (check2604)"` with one
-  file outside and one inside the shared folder, the machine stopped: window with both
-  after 8 s. Notifications from all three forms arrive in the VM's process; the Mac
-  refused to show them ("not allowed for this application") because nobody has answered
-  the permission question for Topwork yet. `pw-play` started by the runner: stream on the
-  virtio sink, card running. **Not checked:** hearing it, Open With in the Finder itself,
-  a notification on screen, Firefox's notifications and sound.
-
-### First test by a person, and what it changed
-
-The user tried the programs on screen (2026-12-07): windows looked right and moved
-smoothly, Firefox too. What was wrong, and the cause of each:
-
-- **No typing.** `LinuxWindow.canBecomeKey` was `!styleMask.contains(.borderless)`.
-  `.borderless` is the empty option set, which every set contains, so no Linux window
-  could ever be the key window. All earlier keyboard checks had sent keys past AppKit.
-  Now `contains(.titled)`; a window takes the keyboard when it is shown and when it is
-  clicked. Checked with key events sent through `NSWindow.sendEvent` (`type <id> <Mac key
-  code>` in the request file) and `wev` in the guest.
-- **Black corners on menus and popups.** The windows were opaque. Now clear, so the
-  rounded corners the program leaves transparent show what is behind. Not seen on screen.
-- **Terminal did not open.** `gnome-terminal` is a messenger: the window belongs to a
-  service the session bus starts. Under `dbus-run-session` that service had no
-  `WAYLAND_DISPLAY` and died with the messenger. The runner now starts `dbus-daemon`
-  itself for each program, with the compositor's socket name in its environment, and
-  stops it when the compositor ends.
-- **Settings did not open.** It refuses outside GNOME; the runner names the desktop.
-- **Programs did not look like Ubuntu's** (seen in Terminal: Adwaita, not Yaru, other
-  font and colours). Ubuntu's defaults are settings overrides that apply only when
-  `XDG_CURRENT_DESKTOP` contains `ubuntu` (`gsettings get org.gnome.desktop.interface
-  gtk-theme` gives Yaru with it, Adwaita without). The runner now sets what Ubuntu's
-  session sets: `XDG_CURRENT_DESKTOP=ubuntu:GNOME`, `XDG_SESSION_DESKTOP`,
-  `DESKTOP_SESSION`, `GNOME_SHELL_SESSION_MODE`, `XDG_DATA_DIRS` (with
-  `/usr/share/ubuntu`), `XDG_CONFIG_DIRS`, `XDG_MENU_PREFIX`.
-- **A snap typed in the terminal failed** ("cannot track application process"). A snap
-  asks systemd for a scope over the session bus; the program's private bus has no
-  systemd on it. The runner puts a folder first in `PATH`
-  (`$XDG_RUNTIME_DIR/topwork-apps-snapbin`) with a wrapper for `snap` and for every name
-  in `/snap/bin` that sets `DBUS_SESSION_BUS_ADDRESS` to the user's bus for that command
-  only. Checked: `sh -c firefox` in a private-bus session opens Firefox. A script that
-  calls `/snap/bin/…` by its full path goes past the wrappers. A program started from
-  the terminal is a window of the terminal's session: it shows under the terminal's Dock
-  icon and ends with it.
-- **A session that never ended.** With the bus change, helpers the bus starts (portals,
-  accessibility) connect to the compositor and keep it alive after the program's last
-  window closed. The Mac side now ends a session 10 s after its last window closed.
-- **Nothing to see while waiting.** A small panel in the middle of the screen
-  (`LaunchNotice`): the program's icon, "Starting Ubuntu…" while the guest is not up,
-  "Opening <program>…" until its first window. It says why when the guest never answers.
-- **Two windows from one click.** Icons invite a double click; the manager ignores the
-  second within 1.5 s.
-- **Idle shutdown.** `programsIdleMinutes` in the settings (0, the default: never). A
-  machine started for its programs shuts down that long after the last program closed;
-  not while the desktop's window is on screen. The setting is read again every 20 s, so
-  a change in the manager applies to a running machine. Checked with 1 minute.
-- **Dock.** For now the machine's Dock icon takes the icon of the program whose window
-  has the keyboard, and goes back when no program is left. One Dock icon per running
-  program is still to do: it needs a Mac process per program that owns its windows.
-
-### A Dock icon per program
-
-Wanted: with several programs open, each has its own icon in the Dock. The Dock shows one
-icon per Mac process, and the windows are in the machine's process. Two ways:
-
-1. A Mac process per program that owns its windows. The frames are IOSurfaces made in
-   the machine's process; they would be handed over by Mach port, which needs a Mach
-   channel between two apps that launchd did not start (or the deprecated global
-   IOSurface lookup). A large change of the structure, not checkable without a screen.
-2. **Chosen:** the launcher app of the program stays running and is its Dock icon. The
-   windows stay in the machine's process, which has no Dock icon while it shows only
-   programs (activation policy `accessory`; `regular` again when the desktop's window is
-   asked for). Nothing changes on the path of the frames.
-
-How it works:
-
-- Every program is opened through a launcher. The manager makes one on the spot in
-  `<instance>/apps/launchers/<Program>.app` and opens it; those in
-  `~/Applications/Topwork` are the same thing kept by the user. Both have the same bundle
-  identifier, so the Mac treats them as one app.
-- The launcher (`Sources/TopworkLauncher`) is a regular app without windows. On start it
-  runs `Topwork --apps <vm> launch <its pid> <command> <file>…`. When it is clicked in the
-  Dock or chosen with Command-Tab it posts `raise <pid>`; when it is told to quit it posts
-  `quit <pid>` (the program's windows get a close request) and waits up to 8 s.
-- The machine's process keeps the launcher's pid with each program's session, brings
-  that program's windows forward on `raise`, and ends the launcher (SIGTERM) when the
-  last session of its program has ended, when a launch is given up, and when the machine
-  stops. A launcher also leaves by itself when the machine's process has gone.
-- Requests are now one file each in `<instance>/apps-requests/` (`LinuxApps.post`): the
-  single request file could lose one of two written at the same moment, which launchers
-  make likely. The old file is still read, for the test verbs.
-- The launcher's icon is a real icon file now (`icon.icns`, written by hand: a header and
-  PNG entries `ic08` and `ic09`), drawn at 82 % of its square so it sits beside Mac icons,
-  and the launcher sets the same picture on itself when it runs.
-
-Two things found when the user tried it:
-
-- **The icon stayed for about 10 s after the program closed.** That was the wait before
-  a session without windows is ended. wdcomp reports the number of Wayland clients
-  (`E`); when it drops while no window is left, the program's own process has gone and
-  the session ends 0.3 s later. The 10 s remain for a program that closed its window but
-  is still connected. Measured: 0.3 to 0.4 s for Calculator, Terminal, Text Editor,
-  Characters.
-- **Most programs opened twice.** `String.write(atomically: true)` puts its temporary
-  file in the same folder under a visible name; the reader of `apps-requests/` took that
-  file and then the renamed one. Requests are now written under a name that starts with
-  a dot, which the reader skips, and renamed. (The second session also kept the Dock
-  icon alive after the first had closed.)
-
-- **The manager's Dock menu** (`applicationDockMenu`: right click, or click and hold, on
-  Topwork's icon) has an Applications entry with the programs of the machines, to open
-  one without the manager's window; with several machines, one submenu each. Not seen
-  on screen.
-- **The list is there at once.** The manager read a machine's programs when its detail
-  first appeared and then every 3 s, so a newly selected machine showed none for a
-  moment. They are read with the list of machines now. A running machine without a list
-  yet shows "Loading the list of programs…" with a spinner.
-
-The launcher's icon carries a badge in the lower right corner: the penguin of Topwork's
-own icon on a disc in the icon's colours (`ProgramStore.drawBadge`, the same measures as
-`scripts/make-icon.swift`), so a program of a virtual machine is told apart from a Mac
-app in the Dock and the Finder. The manager's grid shows the icons without it.
-
-What this does not give, compared with a process per program: the menu bar says
-"Topwork VM" while a Linux window is in front; Mission Control and Command-` treat all
-Linux windows as one app's; a click on a Linux window does not move its launcher to the
-front of the Command-Tab order.
-
-Checked on check2604 (screen locked, so nothing about focus): two programs opened as the
-manager does, two launchers running; quit sent to one launcher closed its program's
-window and the launcher left 10 s later; closing a program's window ended its launcher.
-Not checked: the icons in the Dock, raise by click (the request arrives; whether the
-windows come forward needs a screen), Command-Tab.
-
-### Desktop and programs, switched while the machine runs
-
-A running machine can show its desktop's window or put it away, any number of times.
-Nothing changes in the guest: its desktop session runs either way. What changes is on the
-Mac: the window, and whether the machine's process is in the Dock (`regular`) or not
-(`accessory`).
-
-- `AppDelegate.showDesktop` / `hideDesktop` in the machine's process, asked for by the
-  requests `desktop` and `hidedesktop`, by "Hide Desktop" in its Virtual Machine menu,
-  and by the close button of the desktop's window when the machine also shows programs
-  or was started for them (`VMWindow.onCloseRequest`). On a machine used only as a
-  desktop the close button shuts it down, as before.
-- The manager knows which it is from a file, `<instance>/desktop-shown`, there while the
-  window is shown. Its button reads "Show Desktop" or "Hide Desktop", the status line
-  "Running, desktop hidden", and Topwork's Dock menu has the same entry per running
-  machine.
-- With the desktop away the machine counts as running for its programs: the idle
-  shutdown applies if it is set, also to a machine that was started as a desktop.
-- The two are views of one machine, not one set of windows: a program opened as a Mac
-  window is not on the desktop, and one started on the desktop is not a Mac window.
-  They share files, settings and services. A single-instance program open in one view
-  may answer a second start in the other by using the first.
-
-Checked on check2604: started as a desktop, hidden, a program opened, desktop shown,
-hidden again, program closed; the window's visibility and the file followed each step
-and the machine stayed up. Not checked: the close button, the buttons and menu entries
-on screen.
-
-## Frames stay on the GPU
-
-Until 7 December 2026 every frame of the custom GPU's display was read from the GPU into
-memory (`glReadPixels`), the pointer drawn over it with Core Graphics, and the result
-given to the window as a `CGImage`, which Core Animation sent back to the GPU. Every
-pointer movement did the same for the whole frame.
-
-Now (`vg_copy_resource_to_surface`, `CustomGPU.copyScanoutToSurface`) the frame is copied
-on the GPU, with `glBlitFramebuffer`, into an `IOSurface` bound as a rectangle texture
-(`CGLTexImageIOSurface2D`), and the window's layer shows that surface. Three surfaces are
-used in turn, so the one on screen is not drawn into. The surfaces are tagged sRGB. The
-guest's pointer is a layer of its own above the frame (`GuestDisplayLayers`), placed from
-the cursor commands; moving it costs no frame. The 2D mode (no acceleration) is unchanged.
-
-Measured on the GNOME desktop of `check2604` at 2560x1600, glmark2 `shading` in a window,
-60 frames a second: the VM process used 71% of a processor before and 36% after. The
-Linux windows of the `--apps` spike use the same copy.
-
-Checked without a screen: `kill -USR1` writes `frame.png` (the surface, copied to memory)
-and now also `frame-view.png` (the view as AppKit draws it, with the pointer layer). The
-desktop is the right way up with the right colours, and a pointer moved inside the guest
-with a virtual mouse (uinput) appears where the guest says it is. **Not checked: how it
-looks on a real screen**, in particular tearing, since nothing waits for the copy to
-finish before Core Animation shows the surface. `TOPWORK_READBACK=1` in the VM process's
-environment brings the old path back, and `TOPWORK_APPS_READBACK=1` does so for the
-spike's windows.
-
-**What works** (on `check2604`, Ubuntu 26.04, unless said otherwise):
-
-- gnome-calculator, gnome-text-editor, Firefox (snap), weston-simple-egl, glmark2, on the
-  GPU path; the first two also on the CPU path. Three programs at once, each with its own
-  compositor and its own windows.
-- Pop-ups as borderless child windows (the calculator's menu).
-- Subsurfaces: Firefox draws its page and its interface in surfaces inside the window.
-  They are layers in the Mac window, placed and stacked as wdcomp says (`S`), and the
-  pointer goes to the one under it.
-- Resizing from the Mac, both ways. This needed a change in wdcomp: GTK 4 takes a
-  configured size as an upper bound and keeps the size it remembers when that is
-  smaller, so windows could shrink and never grow. wdcomp now sends the `resizing` state
-  with sizes that come from the shell and drops it 300 ms after the last one, as a
-  desktop does when a drag ends. (The Mac side also asked for the wrong height before:
-  it used the window's layout rectangle, which leaves out the title bar strip.)
-- Clipboard, text, both ways: what the program copies becomes the Mac's clipboard (`Y`
-  up); the Mac's clipboard is offered to the program when one of its windows becomes the
-  key window (`Y` down). Checked with the text editor: pasted a string from `pbcopy`,
-  then select all and copy gave the whole 447 kB document to `pbpaste`.
-- Command is sent as Ctrl, so Command-C, -V, -S and so on do what a Mac user expects. A
-  key pressed with Command goes to the Linux program and not to the app's menu, so
-  Command-Q closes that program's window and does not shut the VM down.
-- The pointer shape the program asks for (`R`, cursor-shape-v1) as the nearest Mac
-  cursor.
-- `--apps <vm> list`: the programs the desktop's menu would show, from the `.desktop`
-  files (25 on this VM).
-
-**How it was checked.** With the screen locked, so not by eye. `--apps <vm> dump` writes
-for each window `app-<id>.png` (the pictures composed by hand) and `app-<id>-view.png`
-(the view as AppKit draws it, layers included, which is what a screen would show apart
-from the window frame). Input was scripted: `click`, `key`, `combo`, `scroll`, `resize`,
-`offer`, `close` (see `LinuxAppSession.script`). `TOPWORK_APPS_DEBUG=1` logs every GPU
-frame.
-
-**Known gaps and things seen.**
-
-- Not looked at on a screen: where pop-ups land, moving a window by the program's title
-  bar (`V` is wired to `performDrag`), cursor shapes, real scrolling and typing, focus
-  between windows, the look of the window frame around a GTK title bar.
-- Keyboard: see "Keyboard layout" below. Input methods (Chinese, Japanese, Korean) are
-  not handled. Clipboard is text only. No drag and drop.
-- `es2gears_wayland` (libdecor) draws only a strip 43 pixels high on both paths; not
-  looked into. Programs that expect the desktop to draw their title bar get none.
-- Snaps need the user's own session bus (they ask systemd for a scope), so `wdrun.py`
-  uses it for them and a private bus (`dbus-run-session`) for everything else. On the
-  user's bus, with a GNOME session also running, the first start waits about 25 s for a
-  portal that does not answer. What a guest with no GNOME session needs is still open.
-- The program draws without a seat, so the user must be in the `render` group.
-- Xwayland programs were not tried on the GPU path. On 24.04 (`check2404`, kernel 6.8)
-  only the setup script, gnome-calculator and Firefox were run, on the GPU path; both
-  drew correctly.
-- The dmabuf code takes one-plane buffers only and trusts the client's size and format.
-- The wdcomp changes are a patch in this repository (`spike/apps/wdcomp-gpu.patch`);
-  nothing was pushed to Finestra.
-- A build problem met on the way: `codesign --timestamp` needs Apple's server, and when
-  it does not answer the bundle is left half signed and the VM process is killed at start
-  ("Code Signature Invalid"). Running `make build` again fixes it.
-
-**Answers so far to the roadmap's questions.**
-
-- Resource number for every buffer: yes on the stock kernels of 26.04 (7.0) and 24.04
-  (6.8), for GTK 4, Firefox and, on 26.04, plain EGL programs.
-- Title bars: GNOME programs bring their own. The Mac window has a transparent, empty
-  title bar and hidden buttons, so it keeps the Mac's shadow, corners and resize edges
-  while the program's bar shows.
-- Finding programs: the `.desktop` files give names and commands (`list`). Icons and the
-  Dock are not done: every Linux window belongs to the VM's helper app.
-- Session: see the gaps above.
-
-## Findings
-
-**Multipass uses ASIF, not raw, on macOS 26 and later.** `applevz_utils.mm` converts images to
-raw only on older systems. On macOS 26+ it converts qcow2 to raw with `qemu-img`, then to ASIF
-with `diskutil image create from … -f asif`, and resizes with `diskutil image resize`. The PoC
-uses raw, as the spec says. Milestone 5 has to handle an ASIF disk on this machine.
-
-**Multipass recreates the EFI variable store on every start**
-(`VZEFIVariableStoreInitializationOptionAllowOverwrite` in `applevz_bridge.mm`). The PoC creates
-it once and reuses it, so boot entries persist.
-
-**The VM process is not the app.** The guest runs in the system XPC service
-`com.apple.Virtualization.VirtualMachine`. CPU and memory have to be measured there.
-
-**The guest gets two DHCP leases.** On first boot systemd-networkd identifies itself with a
-DUID, and after the desktop install a second lease appears keyed by the MAC address, with a
-different IP. `scripts/guest-ip.sh` matches by MAC or by host name and takes the newest lease.
-Which client asks for the second lease is not confirmed (NetworkManager is the likely one).
-
-**The cloud image ships the `virtual` kernel flavour.** `user-data` installs
-`linux-image-generic` so that `linux-modules-extra` (sound and other drivers) is present after
-the reboot. Whether the display would work without it was not tested.
-
-**cloud-init's `mounts` module cannot be used for virtiofs.** It expects a block device name and
-drops other entries, so the `hostshare` line is appended to `/etc/fstab` from `runcmd`.
-
-**The guest password.** The user types it in the New sheet (or gives it to `--create` with
-`--password-stdin`). The app computes its SHA-512 crypt hash (`PasswordHash.swift`, since
-macOS's `crypt()` has no `$6$`), writes it to `guest-password-hash` (mode 0600) and puts it
-in `seed.iso` with `type: hash`. The password itself is never written. Checked on Ubuntu
-26.04: the hash equals `openssl passwd -6` with the same salt, `/etc/shadow` holds it, `su`
-accepts the password and refuses a wrong one, and the seed does not contain the clear text.
-A VM whose password the app generated keeps it in clear text in `guest-password` and in the
-seed, as before.
-
-## Open questions
-
-| Question | Status |
+  it with `BaseImageBuilder`: a virtual machine with disk, seed, network and a serial
+  console, without a display.
+- The seed `guest/template-user-data.yaml` installs the packages and program support,
+  creates no user, empties `/etc/machine-id`, writes `TOPWORK-BASE-OK` to the serial
+  console and powers off. The disk is kept only when that line is found.
+- The desktop is installed from `runcmd`, after program support is built. With the reverse
+  order the build failed on Ubuntu 24.04: after the desktop install, host names were no
+  longer resolved in the same boot ("Temporary failure resolving 'ports.ubuntu.com'").
+- The result of the program support build is written to the serial console
+  (`TOPWORK-PROGRAMS-OK`, or `TOPWORK-PROGRAMS-FAILED` with the last 20 lines of the log).
+  A failure fails the base image build, so that a base image without program support is
+  never kept.
+- The version number in the file name is `ImagePreparer.baseVersion` and is raised when
+  the content of the base image changes. Version 2 added program support. Version 3, the
+  current value, adds the keyring stand-in for programs, removes the crash-dump
+  reservation (`kdump-tools`) and adds compressed swap (`systemd-zram-generator`, half of
+  the memory, zstd). Verified on 2026-12-09: both base images were built with version 3 and
+  the regression suite passed on them.
+- After a base image is built, base images of the same release with a lower version number
+  are deleted from the cache. Disks created from them are independent copies.
+- A second virtual machine created while the base image is being built waits for the
+  build.
+- The New sheet offers "Build a new base image first" when the base image is 30 days old
+  or older (`ImagePreparer.baseImageRefreshDays`); `--create … --new-base` does the same
+  (not tested). Deleting the file from the cache also causes a rebuild.
+
+### Disk and seed of a virtual machine
+
+- The disk is a `clonefile` copy of the base image (APFS: created at once, blocks shared
+  until changed), grown to the requested size. The minimum disk size is the size of the
+  base image; the New sheet starts at 20 GB.
+- The seed carries a new instance ID, so cloud-init treats the copy as a new machine and
+  applies user, password, keys, host name, files and one reboot. A new virtual machine
+  restarts once at the end of its first boot, about 40 s after its start.
+- `guest/user-data.yaml` adds the user `ubuntu` to the group `render` and enables
+  lingering, so that the program runner is started at boot without a login.
+- The Vulkan option installs its kernel during the first boot of the virtual machine.
+
+### Guest password
+
+- The password is typed in the New sheet or given to `--create` with `--password-stdin`.
+- Its SHA-512 crypt hash is computed by `PasswordHash.swift`, because `crypt()` of macOS
+  lacks `$6$`. The hash is written to `guest-password-hash` and to `seed.iso` with
+  `type: hash`. The password itself is never written.
+- Verified on Ubuntu 26.04: the hash equals `openssl passwd -6` with the same salt,
+  `/etc/shadow` holds it, `su` accepts the password and refuses a wrong one, and the seed
+  contains no clear text.
+- A virtual machine whose password was generated by Topwork keeps it in clear text in
+  `guest-password` and in the seed.
+
+### Measurements
+
+| Measure | Value |
 | --- | --- |
-| Clipboard under GNOME Wayland or only Xorg? | Works under Wayland, through Xwayland. See milestone 3 |
-| Usable without GPU acceleration at Retina resolutions? | Partly answered. There is no acceleration: the device reports `-virgl`. Idle cost is under 1% host CPU. Smoothness under load is not judged yet. The macOS 27.2 SDK has no acceleration API for Linux guests; see the virtio-gpu prototype |
-| Wayland or Xorg by default? | Wayland (`loginctl`), with Xwayland running |
-| Does `VZVirtualMachineView` need the VM on the main queue? | No. In a one-off experiment (not in the repo) the VM was created with `VZVirtualMachine(configuration:queue:)` on a private queue and started from it; the view, attached on the main thread, showed the console of the copied Multipass instance. Input and resize were not tried that way. The PoC itself uses the main queue |
-| Disk format and location of the `applevz` driver | ASIF on macOS 26+ (confirmed on 27.0), raw before (from the source). Stored under `/var/root/Library/Application Support/multipassd/applevz/vault/instances/<name>/`, not readable without root. See milestone 5 |
-| Does Ubuntu 26.04 behave the same? | Yes, after two changes to the guest setup. See "Ubuntu 26.04" |
-
-### Two programs with one name
-
-Ubuntu 26.04 has two terminals installed, GNOME Terminal and Ptyxis (the default one,
-`x-terminal-emulator` points to it), and both menu entries are named "Terminal". The
-runner kept its list by name, so one of them replaced the other and Ptyxis was missing.
-The list is now kept by the name of the desktop file. Of two entries with the same name,
-the one whose file is named like it keeps the name and the other gets the last part of
-its file's name added: "Terminal" (`org.gnome.Terminal`) and "Terminal (Ptyxis)"
-(`org.gnome.Ptyxis`). The runner also leaves out what the desktop's menu leaves out:
-entries with `Hidden`, with `OnlyShowIn`/`NotShowIn` that exclude `ubuntu:GNOME`, and
-with a `TryExec` that is not installed. Ptyxis, though `DBusActivatable`, opens from its
-`Exec` line in the program's own session.
-
-### Opening a program does not raise the others
-
-All Linux programs of a machine are windows of one process. Making that process the
-active app brings its key window forward, and while a program was loading the key window
-was still the one used last: opening Text Editor brought Terminal up with the notice.
-The process is now activated only after the new window (or, for a Dock click, the
-program's own window) has been made key, and not at all for the notice, which is a
-floating panel. `NSRunningApplication.activate` without `ignoringOtherApps` is not an
-alternative: macOS refuses it when another app is active, and the window opens behind.
-
-### Program support from the app itself (0.4.0)
-
-Until now a machine got its program support from `scripts/apps-setup.sh` in a clone of
-the source. The app now carries that script, the two SSH helpers and `spike/apps/` in
-`Contents/Resources/programs`, laid out as in the source, and runs it for the manager's
-**Set Up Programs** button and for `Topwork --programs-setup <vm>`. Checked on a machine
-created for it (`reltest`, 26.04 from the base image): list of 22 programs, Text Editor
-opened. A new machine restarts once about 40 seconds after its first start; a setup cut
-by that is tried again (three times, 20 seconds apart), and picks up where it was.
-Still as before: it needs the Mac's SSH key in the guest, the Internet, and builds in
-the guest. The place for this is the base image, so that new machines have it from the
-start.
-
-### Launchers "damaged" in 0.4.0
-
-With the 0.4.0 build, macOS refused every launcher: "“Text Editor” is damaged and can’t be
-opened". A launcher is a bundle made on the user's Mac around a copy of
-`TopworkLauncher`, which carries Topwork's Developer ID signature. That signature says
-nothing about the bundle's `Info.plist` and icon (`codesign -v`: "code has no resources
-but signature indicates they must be present"). Builds for development are signed without
-a timestamp and macOS let this pass; the release build, with a timestamp and notarized,
-it did not. The app now signs each launcher ad hoc (`/usr/bin/codesign --force --sign -`,
-part of macOS) after making it, which is valid for an app made on the same Mac. The
-release was not tried with launchers before it went out; a release check has to open a
-program from the built image.
-
-### Found by a person after 0.4.1
-
-- **A snap installed while a terminal is open did not start from it** (`snap-store`:
-  "… is not a snap cgroup for tag snap.snap-store.snap-store"). The wrappers that send a
-  snap to the user's bus were made only when a program started, so a snap installed
-  later had none and ran on the program's private bus.
-- **A program installed in Ubuntu did not appear on the Mac** until the machine was
-  started again.
-  Both: the runner now looks at the application folders and `/snap/bin` every three
-  seconds; on a change it makes the wrappers again and sends `{"type": "programs"}` to
-  the Mac, which asks for the list again. Checked by adding and removing a desktop file:
-  26 programs, then 25, within seconds.
-- **Firefox's menu (the three lines) was an empty, invisible window.** Firefox draws a
-  menu into a subsurface that it makes before the menu's own surface, and the compositor
-  announces each at its first picture: the subsurface and its picture reached the Mac
-  before the popup they belong to, and were dropped (`subsurface 4 came before its
-  window 5`). The Mac now keeps a subsurface whose window it does not know, and the last
-  picture of a surface it does not know, and applies them when the window is announced.
-  The menu is as tall as the window allows and scrolls, because the compositor keeps
-  popups inside the window; on GNOME it may reach beyond.
-- **Firefox was sluggish.** At that moment the guest had 66 MB of 3.3 GB free, no swap,
-  and `kswapd` at work: a GNOME session was logged in on the desktop (gnome-shell and its
-  helpers) besides Ptyxis, Files, Text Editor, snapd installing and Firefox. Not a fault
-  of the display path; 4 GB is little for the desktop and the programs together.
-
-### Where the guest's memory goes
-
-Measured on `check2604` (26.04, 4096 MiB, kernel 7.3.0-10) right after a start for its
-programs, with no program open. Logged for the optimization pass; nothing was changed.
-
-- `MemTotal` is 3,462,896 kB of 4,194,304: the kernel reserves 833 MB at boot, of which
-  512 MB is the crash kernel (`/sys/kernel/kexec_crash_size` = 536870912;
-  `crashkernel=…4G-32G:512M…` on the command line, from `kdump-tools`, which is enabled).
-- `free`: 1870 MB used, 472 free, 1511 available. No swap, no zram.
-- By cgroup (`memory.current`, anonymous part in brackets): `user@1000.service` 2050 MB
-  (1094), of which `session.slice` 1154 (779), `app.slice` 829 (281); `system.slice` 521
-  (270).
-- The GNOME session is there because automatic login is on in this machine
-  (`/etc/gdm3/custom.conf`; not set by Topwork's files). Largest: gnome-shell 207 MB PSS
-  (242 MB anonymous in its service), the desktop icons extension 63, mutter-x11-frames 50,
-  Xwayland 42, four evolution processes about 130, two gjs services 57, ibus about 75.
-- Topwork's part: `topwork-apps.service` 76 MB anonymous (wdrun.py 51 MB PSS, wdnotify.py
-  24).
-- When Firefox felt sluggish, earlier the same day: 66 MB free, 487 available, `kswapd`
-  busy, with the desktop session, Ptyxis, Files, Text Editor, snapd installing and Firefox.
-- Not measured: the same with automatic login off (only the login screen).
-
-### SuperTuxKart: black ground in a race
-
-Reported by Carlos: glitches in SuperTuxKart once a race starts. Reproduced with
-`supertuxkart --no-start-screen --track=lighthouse --numkarts=4 --laps=1` as a program
-window: the ground near the kart and other large areas were black, and `vm.log` filled
-with `Offset out of bound: 0` from virglrenderer.
-
-The message is from `vrend_resource_copy_fallback`, the copy between two textures that
-reads the source back and uploads it, used when the host has no `glCopyImageSubData`
-(Apple's OpenGL 4.1 has none) and a blit will not do, as for compressed textures, which
-the game uses. Its bounds check, in virglrenderer since 2023, adds the box and all slices
-to the offset: `slice_offset + width * height + cube_slice * slice_size > total_size`.
-For a plain 2D texture `total_size` is one slice, so the check fails for every copy and
-the copy is dropped. Hosts with `glCopyImageSubData` never get here, which is why it
-went unnoticed. `patches/virglrenderer-0002-copy-fallback-bounds.patch` checks what the
-uploads really read: one slice per cube face or plain texture, `depth` slices for 3D and
-array textures. Worth sending upstream with the other changes.
-After the fix the same race draws lit ground and scenery, and the message no longer
-appears in `vm.log`. Carlos confirmed it on screen.
-
-## Roadmap detail, moved from the README on 2026-12-07
-
-The README now lists the roadmap in one line per item. The detail it held until then
-follows unchanged, including the multipassd copy procedure and the configuration switches
-for development.
-
-### Roadmap (old README)
-
-The list is in six parts: desktop integration, Linux programs as Mac windows, what cannot
-be done today, what is worth trying later, further optimizations, and smaller gaps.
-
-#### Next: desktop integration
-
-In this order. Each item ends with a test on `check2404` and `check2604`.
-
-1. **Sleep and wake, tested for real.** Done so far: the app sets the guest clock after
-   every pause, shuts the guest down properly when it quits, and no longer blocks a logout
-   or shutdown of the Mac. Still to do, and it needs someone at the Mac:
-   - A short lid close worked (VM paused, resumed, clock set right; see NOTES.md). Still
-     to do: a whole night. Check the log lines
-     ("Host is going to sleep: VM paused", "Host woke up: VM resumed", "time ok"), the
-     guest, sound, the network, shared folders and forwarded ports afterwards.
-   - Log out of the Mac and shut it down with a VM running; the guest should stop cleanly.
-   - Move the window between a Retina and a plain display, and unplug a display.
-2. **Drag and drop of files.**
-   - Stage 1, Mac to Ubuntu: done. Dropped files go to `~/Downloads` and Ubuntu shows a
-     notification. Tested with `--send`, and Carlos confirmed a drop with the mouse on a
-     new 26.04 virtual machine. Whether the notification appeared was not reported.
-   - Stage 2, the drop lands on the program under the pointer: probably not possible on
-     the GNOME desktop. Thought through, not tried: while something is dragged on the Mac,
-     the VM's view gets no pointer events, so Ubuntu's pointer does not follow; and a drag
-     started by a helper through Xwayland needs a real pressed button, which a helper
-     cannot fake for Wayland programs. A compositor of our own sees and decides both, so
-     this moves to the programs mode below.
-   - Stage 3, Ubuntu to Mac: dragging a file out of the window. Harder, because GNOME has
-     to be told where the window ends. To be designed after stage 2, and it may be easier
-     in the programs mode below, where the app's own compositor sees every drag.
-3. **USB pass-through.** macOS 27 has a public API for exactly this:
-   `VZUSBPassthroughDevice`, attached to a running VM through `VZUSBController`, with the
-   devices listed by the new AccessoryAccess framework.
-   - Tested: macOS kills a program that is signed ad hoc and carries the entitlement
-     `com.apple.developer.accessory-access.usb` (it ends with signal 9 at launch). So USB
-     needs the app signed with a certificate of a paid developer account and a
-     provisioning profile that grants this entitlement. Whether Apple grants it to every
-     account or only on request is not known yet.
-   - With that in place: add a USB controller to the VM, a "USB" menu in the VM window
-     listing the Mac's devices, attach and detach while running, and handle unplugging.
-   - Test with a USB stick, a serial adapter and a webcam.
-
-#### Linux programs as Mac windows
-
-In the app since 0.4.0; "Programs" under "Using the app" says how to use it. This part
-says how it works and what is left.
-
-**How it works.** A small headless Wayland compositor runs in the guest, one per program:
-`wdcomp` from [Finestra](https://github.com/carlosbravoa/finestra), which shows Linux
-programs in a browser, with a patch of Topwork's (`spike/apps/wdcomp-gpu.patch`). The
-programs connect to it, and it hands every window to the Mac, where each becomes an
-`NSWindow`. `wdcomp` speaks the Wayland protocols and runs Xwayland for X11 programs.
-
-What Topwork adds is the transport. It owns the guest's GPU device, so the compositor takes
-the program's GPU buffer, asks the kernel for its virtio-gpu resource number and sends only
-that number over the guest channel. The app already holds that resource as a texture and
-shows it in the window without a copy. Programs keep OpenGL. Measured at 60 frames a
-second, against sending pixels: the guest's processor use fell from 172% to 6% in a 3D
-test, and the guest sends 2 kB/s instead of 12 to 16 MB/s.
-
-A runner in the guest (`spike/apps/wdrun.py`, a service of the user) lists the programs
-from their `.desktop` files, starts them in a session that looks like Ubuntu's to them
-(session bus, desktop name, themes), and passes notifications on. On the Mac, each
-program gets a small launcher app that stands for it in the Dock, and the keyboard layout
-of the Mac goes to the guest as an xkb keymap.
-
-**Other ways that were considered:** forwarding the Wayland protocol to the Mac (waypipe,
-or the virtio-gpu "cross-domain" context of ChromeOS), which needs a complete compositor
-on the Mac; keeping GNOME and showing each of its windows, as WSLg does; X11 only (Xpra,
-XQuartz), which leaves out Wayland programs and the GPU.
-
-**Done:** windows, menus and pop-ups, resizing from both sides, Retina scale; the text
-clipboard both ways; programs listed in the manager and in the Dock menu; a Dock icon per
-program; launcher apps and Open With; the Mac's keyboard layout; notifications; snaps, also
-from the Linux terminal; switching between desktop and programs while running; setup from
-the app.
-
-**Next:**
-
-1. Program support in the base image, so that a new virtual machine has it from the
-   start, with no SSH key, no build in the guest and no button.
-2. Ubuntu 24.04, which has not been tried.
-3. Each program as an app of its own to macOS: its name in the menu bar, its own entry in
-   Mission Control and Cmd-Tab. Today every Linux window of a machine belongs to one
-   process, "Topwork VM".
-4. Drag and drop between Mac and Linux windows, which the compositor makes possible (see
-   "Drag and drop of files" above).
-5. Input methods that compose text.
-6. A person in front of the screen for what was only checked by script: other keyboard
-   layouts and dead keys, opening files from the Finder, notifications, sound.
-7. The engine (VM, GPU device, guest channel, image preparation) as a library target of
-   its own.
-
-The two general fixes found in `wdcomp` on the way are open as pull requests at Finestra;
-the GPU changes stay a patch here. NOTES.md has the measurements and the findings.
-
-#### Not feasible right now
-
-- **OpenGL 4.2 and later in the guest.** virgl draws with Apple's OpenGL, which ends at 4.1
-  and is no longer developed. So there are no compute shaders and no shader storage buffers,
-  and programs that need them (Blender needs 4.3) do not run. The other way, OpenGL on top
-  of Vulkan (Zink), was tried and is not ready: on MoltenVK Zink does not start, and on
-  KosmicKrisp it starts but offers only OpenGL 2.1 at half the speed, because Metal has no
-  geometry shaders and no transform feedback (see "Vulkan (experimental)" below). This
-  changes only if a Vulkan driver for the Mac emulates those features.
-- **Vulkan on Ubuntu 24.04, or on the stock 26.04 kernel.** The guest needs Linux 7.2 or
-  later. 24.04 has no such kernel, and 26.04 has it only in `resolute-proposed`. When a 7.2
-  or later kernel reaches the normal 26.04 updates, the Vulkan option can stop using the
-  proposed pocket.
-
-#### To explore later
-
-1. **Drawing in a process of its own.** Apple's OpenGL can crash, abort or hang the GPU on
-   what a guest program asks for, and that takes the VM with it. The cases found are worked
-   around (see NOTES.md), but only a separate process would contain the ones not found yet,
-   and it would also put a real boundary between guest GPU commands and the app.
-2. **Vulkan beyond the basics.** Only `vulkaninfo` and `vkcube` have been run. Next: real
-   programs and games, and what MoltenVK lacks for them.
-3. **Zink again, as the Mac Vulkan drivers grow.** Repeat the test with newer KosmicKrisp
-   and MoltenVK releases. Also open: why Zink on Wayland EGL fails to create its screen.
-4. **The OpenGL tests that still fail.** Of 9,196 piglit tests, 1,366 fail: about 1,000 in
-   double-precision shader arithmetic, 145 in GLSL 1.30 (clip distances, old colour
-   interpolation), 111 multisample, 47 tessellation. None of the causes is known yet; some
-   may be faults of Apple's OpenGL that cannot be fixed from here.
-5. **Sending the virglrenderer changes upstream.** The app carries one patch for Apple's
-   OpenGL. Parts of it would help any virglrenderer user on macOS.
-6. **Other Macs and macOS versions.** Everything was run on one Apple M5 with macOS 27.0.
-
-#### Further optimizations
-
-For the last pass, when the product is more finished. Not started on purpose.
-
-**Memory of the guest.** Measured on the 26.04 machine with 4 GB and no program open
-(NOTES.md, "Where the guest's memory goes"): about 1.6 GB goes to things the programs do
-not need.
-
-1. The crash-dump reservation. Ubuntu 26.04 has `kdump-tools` on by default, and the kernel
-   keeps 512 MB aside for it at boot, so a 4 GB machine reports 3.3 GB. Remove it in the
-   setup of new machines (and offer it for existing ones). Cost: no kernel crash dumps.
-2. The desktop when only programs are wanted. A machine started for its programs still
-   starts the login screen, and with automatic login a whole GNOME session (about 1.1 GB).
-   Start the desktop only for Show Desktop and stop it for Hide Desktop. Needs the guest
-   agent to switch between the two.
-3. Compressed swap in memory (zram). There is no swap, so when memory runs out everything
-   stalls at once.
-4. Smaller ones: the runner keeps the image library loaded for icons (51 MB), and each
-   program has its own session bus and notification helper.
-
-**Not measured yet:** how long a program takes to open, cold and warm (Firefox took 28
-seconds once after a restart), and the memory with automatic login off.
-
-#### Smaller gaps
-
-- Port forwarding carries TCP only, not UDP.
-- Now and then a VM does not stop when Ubuntu powers off, and the app stops it by force
-  after 90 seconds. Seen on fresh virtual machines shortly after their first boot; cause
-  not known (see "Desktop base image" in NOTES.md).
-- The desktop base image is never refreshed, so a virtual machine made from an old one has
-  more updates to install. There is no button to rebuild it; deleting it from
-  `~/Library/Caches/Topwork` does that.
-- The manager's buttons for adding and removing a forwarded port were not clicked by hand;
-  forwarding was tested through the config file and `--forward`.
-- VMs created with 0.1.0 keep their old guest agent until it is updated by hand (see "Port
-  forwarding"). The app could offer the update; the work above changes the agent again.
-
-### Booting a copy of a Multipass instance
-
-Multipass keeps its instances under `/var/root`, so the copy needs `sudo`. The instance must be
-stopped; the original files are only read.
-
-```sh
-multipass stop my-instance
-sudo scripts/copy-multipass-instance.sh my-instance      # creates the PoC instance mp-my-instance
-```
-
-Then write `~/Library/Application Support/Topwork/mp-my-instance/config.json`.
-Take the sizes and `mac_addr` from `multipass/multipassd-vm-instances.json` in that directory:
-
-```json
-{
-  "cpus": 2,
-  "memoryMiB": 2048,
-  "diskPath": "multipass/ubuntu-24.04-server-cloudimg-arm64.asif",
-  "seedPath": "multipass/cloud-init-config.iso",
-  "macAddress": "52:54:00:xx:xx:xx",
-  "retina": false
-}
-```
-
-and run `make run INSTANCE=mp-my-instance`. Do not run the copy and the original at once.
-
-`gpuAcceleration: true` (macOS 27; the default for VMs created in the manager there) shows the
-guest on the app's own virtio-gpu device with OpenGL acceleration through virglrenderer, and
-the guest display follows the window size. The guest must have been created with it, or have
-the kernel parameter `video=Virtual-1:d`, so that it ignores the framework's display, which
-stays attached because the framework only forwards keyboard and pointer when it is there.
-`customGPU`, `customGPUOnly` and `customGPU3D` are developer switches for the same device:
-second window, main window, and acceleration. `customGPUVulkan` offers the Vulkan features to a VM
-that was created without the Vulkan option; its kernel is then yours to take care of.
-
-#### Vulkan (experimental)
-
-The **Vulkan** option in the New sheet (`"vulkan": true`) gives the guest Vulkan 1.4 through
-Mesa's Venus driver, virglrenderer and MoltenVK. It needs GPU acceleration and Ubuntu 26.04,
-and is chosen when the VM is created, because the guest needs Linux 7.2 or later: the Mac
-maps GPU memory in 16 KB pages and older kernels do not tell Mesa. Ubuntu 26.04 ships 7.0, so
-the first boot adds the `resolute-proposed` pocket, pinned so that nothing is taken from it
-by default, and installs its 7.3 kernel (`linux-image-generic-hwe-26.04-edge`). That is a
-kernel still in testing. Only `vulkaninfo` and `vkcube` have been run.
-
-Vulkan does not raise the guest's OpenGL version above the 4.1 that virgl gives it. The
-way to get there would be Zink, Mesa's OpenGL on top of Vulkan, and it was tried with both
-Vulkan drivers for the Mac (when virgl still offered only OpenGL 2.1):
-
-- **MoltenVK** (the one in the app): Zink does not start; it needs a feature MoltenVK lacks.
-- **KosmicKrisp** (Mesa's driver, from Homebrew's `mesa`; tested, not shipped): Vulkan works
-  as on MoltenVK, and Zink starts, but offers only OpenGL 2.1, because Metal has no
-  geometry shaders and no transform feedback. It was also half as fast as the current
-  OpenGL path (glmark2, four scenes: 730 against 1425).
-
-So MoltenVK stays, and OpenGL keeps going through virgl. See [NOTES.md](NOTES.md).
-
-`retina: true` gives the guest one pixel per screen pixel and scales GNOME to 200%. `false`
-gives it one pixel per point and stretches the picture: softer, but lighter to render. The
-guest side of this setting is fixed when the instance is created; to change it later, also
-write `1` or `2` to `/etc/multipass-desktop/scale` in the guest.
-
-`diskGiB` and `release` only apply when the disk is created. To start over, delete the
-instance directory.
-
-
-## USB pass-through
-
-Status on 2026-12-07: implemented up to the first attach, which requires a USB device and
-a person at the Mac.
-
-- **Entitlement.** `com.apple.developer.accessory-access.usb` is the capability "Claim USB
-  Accessory" of an App ID in the developer portal. It is available without a request and is
-  granted by a Developer ID provisioning profile. The profile in use is "Topwork VM
-  Developer ID" for the App ID `cl.brv.topwork`; it also grants
-  `com.apple.developer.networking.vmnet`, which is unused. The profile is kept outside the
-  repository (`PROFILE` in the Makefile).
-- **Bundle identifiers.** The profile is valid for one identifier, and the process that
-  attaches devices is the VM helper. The helper is therefore `cl.brv.topwork`, the manager
-  `cl.brv.topwork.manager`, and launchers `cl.brv.topwork.launcher.<vm>-<program>`. macOS
-  treats the helper as a new application: microphone and notification permissions are
-  requested again.
-- **Build.** With a profile and a Developer ID, the profile is embedded in the helper
-  (`Contents/embedded.provisionprofile`) and the helper is signed with
-  `Resources/entitlements-usb.plist`. Without a profile the helper is built as before and
-  the USB menu is absent.
-- **Implementation.** `USBPassthrough.swift`: an XHCI controller is added to the machine;
-  devices are listed with `AAUSBAccessoryManager`, attached with `VZUSBPassthroughDevice`
-  on `VZUSBController`, and shown in the USB menu of the VM process, ticked when attached.
-  Scripted: the request `usb` lists the devices in `vm.log`, `usb <name>` attaches or
-  detaches.
-- **Verified.** The helper starts with the entitlement (an ad hoc signed build with it is
-  killed at launch). The listener is registered without error. The guest has the
-  controller (`lspci`: two Apple USB controllers; `lsusb`: buses 3 and 4). No USB device
-  was connected to the Mac, so no device has been attached yet.
-- **Open.** The first attach; the consent dialogue of macOS; behaviour while the helper has
-  no Dock icon (the framework documentation requires an ordinary application); devices in
-  use by macOS, such as a mounted USB stick.
-- **Notarization.** A disk image built with the embedded profile and the USB entitlement
-  was accepted by Apple on 2026-12-08 (not published). With that build a program was
-  opened through its launcher and the USB device list was read.
-
-## Linux programs as Mac windows on Ubuntu 24.04
-
-Tested by script on `check2404` (24.04.5, kernel 6.8, GNOME 46, 8 GB) on 2026-12-08, with
-the screen unattended. A test by a person is pending.
-
-- **Setup.** `Topwork --programs-setup check2404` completes; 24 programs are listed.
-- **Fault found: 25 seconds to the first window, and no Terminal.** The desktop portal
-  requests `org.freedesktop.secrets` when it starts. The service is started as
-  `gnome-keyring-daemon --start`, which hands over to the keyring daemon of the login
-  session (`discover_other_daemon: 1`). That daemon answers on the bus of the user, so the
-  name is never taken on the private bus of the program and the request ends after 25
-  seconds. On 24.04, GTK programs wait for the portal before the first window, and
-  `gnome-terminal-server` exceeded the activation timeout of `gnome-terminal`. On 26.04
-  the same timeout occurred but delayed only the portal.
-- **Correction.** The private bus is given a data directory, first in `XDG_DATA_DIRS`,
-  with a replacement `org.freedesktop.secrets.service`. The replacement ends at once when
-  a keyring daemon of the login session exists (`$XDG_RUNTIME_DIR/keyring/control`) and
-  starts the keyring as before otherwise. Consequence: programs in this mode have no
-  secret service while a desktop session is logged in, as before the correction.
-- **Result on 24.04.** Calculator, Text Editor, Terminal, Files, Settings and Firefox are
-  displayed within about one second (Firefox two) and are drawn correctly with the Yaru
-  theme. Text typed by script appears in Text Editor. The menu of Text Editor is displayed
-  as a popup.
-- **Result on 26.04.** Text Editor, Terminal, Ptyxis and Settings are displayed within
-  one second; the portal timeout no longer occurs.
-- **Not tested on 24.04.** Use by a person, snaps from a terminal, notifications, sound,
-  opening files from the Finder, launchers in the Dock.
-
-## Program support in the base image
-
-Since base image version 2 (`<release>-desktop-base-2.raw`), program support is installed
-while the base image is built. `Set Up Programs` remains for virtual machines created from
-an earlier base image.
-
-- **Base image.** `guest/template-user-data.yaml` writes `wdrun.py`, `wdnotify.py`,
-  `wdcomp-gpu.patch` and `spike/apps/install-base.sh` to `/usr/local/lib/topwork-apps` and
-  runs the script. The script installs the build packages, builds `wdcomp` from Finestra at
-  the pinned commit with the patch, and enables `/etc/systemd/user/topwork-apps.service`
-  for all users (`systemctl --global enable`). The unit has `ConditionGroup=render`.
-- **Virtual machine.** `guest/user-data.yaml` adds the user `ubuntu` to the group `render`
-  and enables lingering, so the service is started at boot without a login.
-- **Order of the build.** Program support is built before the desktop is installed. With
-  the reverse order, the build failed on Ubuntu 24.04: after the desktop install, host
-  names were no longer resolved in the same boot ("Temporary failure resolving
-  'ports.ubuntu.com'"). The desktop is installed from `runcmd` for this reason, and no
-  longer from `packages`.
-- **Failure of the program support build.** The result is written to the serial console
-  (`TOPWORK-PROGRAMS-OK` or `TOPWORK-PROGRAMS-FAILED` with the last 20 lines of the log).
-  A failure fails the base image build, so that no base image without program support
-  is kept.
-- **Earlier base images.** After a base image is built, base images of the same release
-  with a lower version number are deleted from the cache. Disks created from them are
-  independent copies.
-- **Precedence.** A unit installed by `install.sh` in `~/.config/systemd/user` takes
-  precedence over the unit of the base image. `Set Up Programs` therefore also serves as
-  the update path for the runner.
-- **Open.** The runner in the base image is as old as the base image. A virtual machine
-  does not receive a newer `wdrun.py` when Topwork is updated. A version check through the
-  guest channel is a possible solution.
-- **Open, requested by Carlos on 2026-12-08, deferred.** Password keyring for Linux
-  programs while a desktop session is logged in (see the section on Ubuntu 24.04).
-
-Measured on 2026-12-08 with the final build order, both base images built at the same
-time: Ubuntu 26.04 (`base26b`) 379 s, Calculator displayed 30 s after the base image was
-ready; Ubuntu 24.04 (`base24`) 382 s, list of 24 programs answered 2 min 24 s after the
-base image was ready (first boot), Calculator displayed after the restart of the first
-boot, service active, user in `render`.
-
-Measured before, with the first build order, Ubuntu 26.04 (`base26`): base image built in
-381 s, 7.4 GB on disk. The list of 22 programs was answered 27 s after the base image was ready. Text
-Editor was displayed 1 s after the request. After the restart of the first boot the service
-was active from `/etc/systemd/user`, Calculator was displayed, lingering was enabled and
-the user was in `render`.
-
-## Stabilization for 1.0 beta (2026-12-08)
-
-The work plan is in `Docs/1.0-beta-plan.md`. This section records what was changed for it
-and how each change was verified.
-
-### File locations and names
-
-- `spike/apps/` is now `guest/programs/`: `programs-runner.py` (formerly `wdrun.py`),
-  `programs-notify.py` (formerly `wdnotify.py`), `install.sh`, `install-base.sh`,
-  `wdcomp-gpu.patch`. `scripts/apps-setup.sh` is now `scripts/programs-setup.sh`. In the
-  app bundle the files are in `Contents/Resources/guest/programs` and
-  `Contents/Resources/scripts`.
-- Guest files `multipass-desktop-*` are now `topwork-*`, including the installed paths
-  (`/usr/local/bin/topwork-agent`, `/run/topwork-agent`, `/etc/topwork/scale`). Virtual
-  machines created earlier keep the former names; the app does not depend on them.
-- The names `/usr/local/lib/topwork-apps` and `topwork-apps.service` are unchanged.
-- Earlier sections of this file use the former names.
-
-### Program support update from the app
-
-- The runner answers two new requests on vsock port 5003. `version` returns a SHA-256 over
-  the five files of `guest/programs` as installed. `update <size>` receives a tar archive
-  of the five files and runs the installer in a transient unit (`systemd-run --user`):
-  `sudo -n sh install-base.sh` for an installation in `/usr/local/lib`, `sh install.sh`
-  for an installation in the home directory. The answer is `busy` while a program is open.
-- `install-base.sh` builds the compositor only when the pinned commit or the patch differs
-  from `built-from`, copies the files, and restarts the service of logged-in users.
-- The app compares the version once after each start of a virtual machine
-  (`LinuxApps.updateProgramSupport`) and sends the update when it differs and no program
-  is open. The result is judged by the version that the restarted runner reports.
-- A runner from 0.4.1 or earlier does not know `version` and is left unchanged; Set Up
-  Programs replaces it.
-- Verified on `base26` and `base24`: a line was appended to the installed
-  `programs-notify.py`; after the next start the log shows "program support updated"
-  within 4 s, and the file is restored. On `base26`, `built-from` was also overwritten;
-  the compositor was built again (new file time) and Calculator opened afterwards.
-
-### Shutdown detection
-
-- Cause of the 90 second case, as recorded earlier: Ubuntu completes its shutdown, and the
-  virtual machine does not report the stop. The case was not reproduced.
-- Change: `guest/topwork-halting.py` is installed in `/usr/lib/systemd/system-shutdown`.
-  systemd runs it as the last step of a power-off, after file systems are unmounted or
-  read-only. It connects to vsock port 5000 and sends `halting`. The app then waits
-  `VMWindow.stopAfterHalting` (4 s) and stops the virtual machine if it still runs.
-- Verified on a new 26.04 virtual machine: "the guest is powering off" is logged in the
-  same second as the stop, 4 s after the request. The faulty case itself was not produced,
-  so the forced stop after the notice is untested.
-- The change applies to virtual machines created from now on (the file is part of the
-  seed), and to earlier ones after `guest/install-agent.sh`.
-
-### USB pass-through as an experimental option
-
-- New setting `usbPassthrough` in `config.json`, default off. The USB controller and the
-  USB menu exist only when it is on. The manager shows the toggle "USB pass-through
-  (experimental)" when the helper app carries the provisioning profile and macOS is 27.
+| Base image build, 26.04, version 1 (desktop only) | 831 s, 7.3 GB on disk |
+| Base image build, 24.04, version 1 | 500 s |
+| Base image build with program support, 26.04 (`base26`) | 381 s, 7.4 GB on disk |
+| Base image build with program support, final build order, both releases built at the same time | 379 s (26.04), 382 s (24.04) |
+| First clone of a 26.04 base image | Login screen about 35 s after start |
+| Second clone, 26.04 | Guest agent connected after the reboot 25 s after `--create` |
+| Clone of a 24.04 base image | Login screen about 2 min after start |
+| `base26b` (26.04) | Calculator displayed 30 s after the base image was ready |
+| `base24` (24.04) | List of 24 programs answered 2 min 24 s after the base image was ready |
+| `base26` (26.04), first build order | List of 22 programs answered 27 s after the base image was ready; Text Editor displayed 1 s after the request |
+| Boot to `graphical.target` | 3.0 to 3.2 s (`systemd-analyze`) |
+
+Verified on clones: host name, user and groups, chosen password, SSH key, root file system
+grown to 38 GB, guest agent, distinct machine IDs. On `base24`, `base26` and `base26b` after
+the restart of the first boot: service active from `/etc/systemd/user`, Calculator
+displayed, lingering enabled, user in `render`.
+
+Base image builds of version 3 have no recorded measurement.
+
+## 4. Guest setup
+
+The guest is configured by cloud-init from `guest/user-data.yaml` (per virtual machine) and
+`guest/template-user-data.yaml` (base image). The items below are the parts of that setup
+whose reason is not evident from the files.
+
+- **Kernel flavour.** The cloud image ships the `virtual` kernel flavour.
+  `linux-image-generic` is installed so that `linux-modules-extra` (sound and other
+  drivers) is present. Whether the display works without it is untested.
+- **Boot delay.** The desktop moves the network to NetworkManager; systemd-networkd then
+  manages no link, and `systemd-networkd-wait-online.service` waits for its 120 s timeout
+  at every boot. The unit is disabled. Boot time fell from 2 min 3 s to 3.1 s.
+- **Two DHCP leases.** On first boot systemd-networkd identifies itself with a DUID; after
+  the desktop install a second lease appears, keyed by the MAC address, with a different
+  IP. `scripts/guest-ip.sh` matches `/var/db/dhcpd_leases` by MAC or host name and takes
+  the newest lease.
+- **virtiofs mount.** The `mounts` module of cloud-init expects a block device name and
+  drops other entries, so the `hostshare` line is appended to `/etc/fstab` from `runcmd`.
+- **Kernel parameter.** For a virtual machine with `gpuAcceleration`, `video=Virtual-1:d`
+  is added to the kernel command line so that the guest ignores the framework display
+  (section 6).
+- **`gnome-initial-setup`** is removed; its configuration files remain (`rc` state).
+- **Session type.** The default session is Wayland with Xwayland running.
+- **Network.** `VZNATNetworkDeviceAttachment` is used; guests receive 192.168.64.x
+  addresses.
+- **Packages.** `neofetch` is absent from the 26.04 archive; `fastfetch` is available.
+- **Loaded drivers**, verified over SSH: `virtio_gpu`, `virtio_snd`, `virtiofs` and
+  `vmw_vsock_virtio_transport`. SSH from the Mac requires the Local Network permission of
+  macOS for the process that connects.
+
+### Differences between Ubuntu 24.04 and 26.04
+
+| Subject | Ubuntu 24.04 | Ubuntu 26.04 |
+| --- | --- | --- |
+| Scale helper start | Autostart entry (`/etc/xdg/autostart`, `/usr/share/gdm/greeter/autostart`); the login screen never reaches `graphical-session.target` | systemd user unit wanted by `graphical-session.target`; GNOME 50 runs the login screen (user `gdm-greeter`) and the session under systemd only and no longer starts the autostart entry on the login screen |
+| Audio rule format | Lua (`51-topwork-audio.lua`) | `wireplumber.conf.d` (`51-topwork-audio.conf`); WirePlumber 0.5 dropped Lua configuration |
+| Shutdown inhibitor | `systemctl poweroff` as root is not blocked | `systemctl poweroff` as root is blocked |
+| Vulkan | Unavailable: no kernel 7.2 or later | Available with kernel 7.3 from `resolute-proposed` |
+| GTK programs and the desktop portal | The first window waits for the portal | Only the portal is delayed |
+
+Both the autostart entry and the systemd unit of the scale helper are installed on every
+guest. The helper claims a bus name so that only one copy runs per session. Whether 26.04
+also starts the autostart entry after login is untested.
+
+## 5. Display through the Virtualization framework
+
+The framework display (`VZVirtioGraphicsDeviceConfiguration` with `VZVirtualMachineView`)
+is the display of a virtual machine without GPU acceleration and the input channel of
+every virtual machine. This section covers its scaling and resize behaviour.
+
+- **Resize.** With `automaticallyReconfiguresDisplay` the guest mode follows the window in
+  backing pixels: 2560x1600 for a 1280x800 window, 2000x1248 for 1002x652, 2936x1846 in
+  full screen. GNOME adapts its layout without black bars. Mouse clicks land at the
+  expected position at every size tried.
+- **Retina scaling requires a guest helper.** The framework device has no EDID
+  (`features: -virgl -edid` in the kernel log), so the guest sees no physical size and
+  Mutter selects 100%. A scale set by hand is lost at the next resize, because each resize
+  is a hotplug with a new preferred mode. `pixelsPerInch` exists only on
+  `VZMacGraphicsDisplayConfiguration`, for macOS guests.
+- **Scale helper.** `guest/topwork-scale.py` listens for the `MonitorsChanged` signal of
+  Mutter and applies the scale from `/etc/topwork/scale` through
+  `org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig`. It runs in user sessions and in the
+  GDM greeter. The scale file is written by cloud-init from the `retina` setting. The guest
+  channel is the intended route for a live change; it is unimplemented.
+- **`retina: false`.** Automatic reconfiguration is turned off and
+  `VZGraphicsDisplay.reconfigure(sizeInPixels:)` is called with the view size in points.
+  This mode works with any guest, renders a quarter of the pixels and looks softer.
+- **System keys.** Cmd alone, Cmd+Tab, Cmd+Space, Cmd+Q, Cmd+H and Ctrl+Shift+Up reach the
+  guest and cause no action in macOS (pressed by Carlos while the guest keyboard device was
+  read). Cmd is the Super key in the guest, so copy and paste in the desktop are Ctrl+C and
+  Ctrl+V.
+- **Window.** Window tabbing is disallowed.
+- **Idle cost.** With a desktop session open at 1720x1088 and 200%, the VM XPC service
+  used 0.2 to 0.7% of a processor. The desktop with software rendering at Retina
+  resolution was judged smooth in normal use by Carlos.
+
+Unverified: moving the window between a Retina and a plain display; unplugging a display;
+video playback without GPU acceleration.
+
+## 6. The virtio-gpu device of Topwork
+
+`CustomGPU.swift` implements a virtio-gpu device with the API of macOS 27 for Virtio
+devices implemented by the host application (`VZCustomVirtioDeviceConfiguration`). The
+public headers of the framework offer no 3D acceleration for Linux guests, so this API is
+the only route to it on the Virtualization framework. The device has a 2D mode, an OpenGL
+mode (section 7) and Vulkan features (section 8). This section covers the device itself:
+binding, input, frame presentation, resize and fault handling.
+
+### Binding and input
+
+- The stock Linux `virtio_gpu` driver binds to the device, and the EFI firmware drives it
+  during boot. No extra entitlement is required.
+- Beside the framework device it appears as a second card (`card1`), and GDM treats it as
+  a second monitor.
+- Input requires the framework display. Without a `VZVirtioGraphicsDeviceConfiguration` in
+  the machine, `VZVirtualMachineView` forwards nothing: 0 bytes on the guest keyboard and
+  pointer devices, against 288 and 3048 bytes with it.
+- The API has no callback for guest writes to the device configuration, so a device that
+  depends on them, such as virtio-input, cannot be built with it.
+- Arrangement in use: the framework display stays attached as the input channel, the frame
+  view of Topwork is placed above `VZVirtualMachineView` and passes mouse events through,
+  and the guest ignores the framework display through `video=Virtual-1:d`.
+- The frame view stays hidden until the Linux virgl driver draws, because the firmware and
+  the text console are shown on the framework display.
+- The device configuration space must keep its size:
+  `updateDeviceSpecificConfiguration` throws when a later update is shorter than the one
+  the device was created with.
+
+### Resize
+
+After a window resize the display-changed event is raised on the device and Mutter selects
+the new mode. Verified: 2560x1600 to 2000x1400 with the scale kept at 2, on both releases.
+
+### Frame presentation
+
+- With acceleration, the scanout is copied on the GPU with `glBlitFramebuffer`
+  (`vg_copy_resource_to_surface`, `CustomGPU.copyScanoutToSurface`) into an `IOSurface`
+  bound as a rectangle texture (`CGLTexImageIOSurface2D`), and the layer of the window
+  shows that surface. Three surfaces are used in turn, so that the surface on screen is
+  never drawn into. The surfaces are tagged sRGB.
+- The guest pointer is a separate layer above the frame (`GuestDisplayLayers`), placed from
+  the cursor commands. A pointer movement costs no frame.
+- The 2D mode delivers frames as pixels and is unchanged by this path.
+- Measured on the GNOME desktop of `check2604` at 2560x1600, glmark2 `shading` in a window
+  at 60 frames/s: the VM helper used 36% of a processor, against 71% with the former
+  read-back path (`glReadPixels` and a `CGImage` per frame).
+- Verified from frame dumps: orientation, colours, and the position of a pointer moved
+  with a virtual mouse (uinput). Unverified on a real screen: tearing, because the copy is
+  not awaited before Core Animation shows the surface.
+- `TOPWORK_READBACK=1` restores the read-back path for the desktop.
+- Guest frame pacing is absent for the desktop: under load the guest presents several
+  hundred frames per second.
 
 ### Renderer faults
 
@@ -1922,23 +374,1100 @@ and how each change was verified.
   detected by the manager (`InstanceStore.takeStalePID`).
 - In both cases the manager shows a message with the path of `vm.log`. After a crash
   Ubuntu was not shut down; a clean stop is not possible from a crashed process.
-- Not verified: no hang was produced. The crash message was not viewed on screen.
+- Verified on 2026-12-09 on `kr26` (26.04). Hang: with `TOPWORK_TEST_STALL_AFTER=45` the
+  render thread was held; the stall was reported after 20 s, Ubuntu shut down 7 s later,
+  the manager was opened and took the `fault` file. Crash: the VM process was ended with
+  `kill -9` while the manager ran; the manager logged "ended unexpectedly" within 6 s and
+  removed `vm.pid`; the virtual machine started again afterwards. The messages were read
+  from the log, not viewed on screen.
 
-### Keyboard
+### Security
 
-- Verified in a program, which the earlier check with `wev` did not cover: a terminal
-  window running `cat > /tmp/k.txt`, keys sent through AppKit (`type`). With
-  `com.apple.keylayout.Spanish-ISO`: dead acute (key 39), `a`, `ñ` (key 41), dead acute,
-  `e`. With `com.apple.keylayout.LatinAmerican`: dead acute (key 33) and the same letters.
-  The file contains `áñé` twice (UTF-8 checked with `od`).
-- Not verified: typing on the physical keyboard, the layout change from the menu bar,
-  input methods that compose text.
+Guest command streams for OpenGL and Vulkan are executed by virglrenderer inside the VM
+helper process. This arrangement is no security boundary. A guest program can also end its
+virtual machine through a fault in Apple's OpenGL (section 7).
 
-### Regression suite
+### Missing
 
-- Result on 2026-12-08: all nine checks passed on Ubuntu 24.04 and 26.04, shutdown in 4 s
-  on both.
+EDID, and save and restore of the device state.
 
-- `make test` runs `scripts/test.sh` for `resolute` and `noble`: create, boot, agent ping,
-  program list, program launch, shared folder in both directions, port forward, shutdown.
-  A passed run moves its virtual machine to the Trash; a failed run keeps it.
+## 7. OpenGL in the guest (virgl)
+
+With acceleration the device offers the virgl feature. Mesa in the guest sends OpenGL
+command streams, and [virglrenderer](https://gitlab.freedesktop.org/virgl/virglrenderer)
+replays them on the GPU of the Mac. This section covers the host arrangement, the patches
+that Apple's OpenGL requires, the OpenGL level offered, test results and known faults.
+
+### Host arrangement
+
+- virglrenderer is built from its main branch (commit 7b0f9d6) with Venus by
+  `scripts/build-virglrenderer.sh`, with the patches in `patches/`, and is linked
+  statically. `Sources/CVirgl` is a C layer around it; the command handling follows
+  `virtio-gpu-virgl.c` of QEMU.
+- virglrenderer runs on Apple's OpenGL 4.1 core profile, which is a layer over Metal. CGL
+  contexts are supplied through its callbacks. ANGLE and host Mesa are unused.
+- OpenGL contexts belong to a thread and the framework calls the device on a dispatch
+  queue, so all work is passed to one fixed render thread.
+- Fenced commands are answered when the GPU has caught up. Fences are checked after every
+  batch of commands and by a strict 2 ms timer without leeway, and a latency-critical
+  activity is held so that App Nap does not delay the process. With the timer alone, frame
+  rates fell to 20 to 130 FPS while the screen of the Mac was locked.
+- `virgl_renderer_fill_caps` queries Apple's OpenGL for values it does not know and leaves
+  `GL_INVALID_ENUM` pending in the current context. virglrenderer checks `glGetError`
+  after every guest command and refuses a context permanently after an error ("failed to
+  dispatch END_TRANSFERS: 22"). With `VIRTIO_GPU_F_CONTEXT_INIT` the guest fetches the
+  capset inside the context of gnome-shell, which left the desktop black. `vg_fill_caps`
+  clears the errors.
+
+### Patches to virglrenderer
+
+`patches/virglrenderer-0001-apple-opengl.patch` corrects the following faults in the way
+virglrenderer drives Apple's OpenGL.
+
+| Fault | Correction |
+| --- | --- |
+| Shaders that set the `gl_FragCoord` origin failed: `GL_ARB_fragment_coord_conventions` was required, and Apple's OpenGL does not list it although GLSL 1.50 has the feature | The requirement is dropped when the extension is missing |
+| Host shaders for ES 3.0 guests were written as `#version 140` with `#extension … : require` lines; Apple's compiler rejects an `#extension` line for anything it does not list, and it lists nothing that is part of its core version | The host's own GLSL version is written and unlisted extensions are left out. This made GTK 4 windows draw |
+| Integer vertex attributes arrived as garbage: an integer input was declared only for the vendor "ARM", and integer masks were recorded only with vertex attribute binding (OpenGL 4.3). Firefox WebRender passes data addresses as integer attributes, so pages were empty | Integer masks are recorded without attribute binding, and integer inputs are enabled for Apple |
+| Ending a paused transform feedback with no program bound crashes inside Apple's OpenGL (`glEndTransformFeedback_Exec`, null read at 0x40); occurs when the guest destroys a stream output target | The call is skipped when no program is current |
+| `EXT_framebuffer_multisample` was missing, which limited the desktop profile to OpenGL 2.1: multisample formats were tested with `glTexStorage2DMultisample` (OpenGL 4.3) whenever the host has texture storage | The test and the allocation fall back to `glTexImage2DMultisample` |
+| Blit shaders used `#version 130`, which Apple's core profile lacks | Version 1.50 on such a host, without the `#extension` line for multisample textures |
+| A buffer texture bound to texture unit 65 or above makes the next buffer upload or map crash (`gleDirtyBufferObjectCurrentBindPoints`, null read). Apple reports 80 units and virglrenderer binds setup textures on the last unit. Reproduced in 60 lines of plain OpenGL on the Mac; units 0 to 64 are sound | The host is treated as having 64 units |
+| A buffer texture over more texels than `GL_MAX_TEXTURE_BUFFER_SIZE` (2^28) aborts (`failed assertion desc.width <= GLR_TEXTURE_BUFFER_MAX_WIDTH`); without `glTexBufferRange` (4.3) the whole buffer is attached | Such a buffer is left out and reads as zero |
+| A geometry shader with no `EmitVertex` at all crashes in the draw call, also in plain OpenGL on the Mac | Such draws are skipped; they draw nothing |
+| Every tessellation program was refused by the guest: the limits on tessellation outputs were queried only inside the block for atomic counters (OpenGL 4.2), so the guest was told zero | The limits are queried independently |
+
+`patches/virglrenderer-0002-copy-fallback-bounds.patch` corrects
+`vrend_resource_copy_fallback`, the texture copy used when the host lacks
+`glCopyImageSubData` (absent in Apple's OpenGL 4.1) and a blit is unsuitable, as for
+compressed textures. Its bounds check, in virglrenderer since 2023, adds the box and all
+slices to the offset (`slice_offset + width * height + cube_slice * slice_size >
+total_size`), which fails for every plain 2D texture, so the copy was dropped. The patch
+checks what the uploads read: one slice per cube face or plain texture, `depth` slices for
+3D and array textures. Symptom before the patch: black ground in a SuperTuxKart race and
+`Offset out of bound: 0` in `vm.log`. Carlos confirmed the correction on screen.
+
+Both patches are candidates for submission upstream; this is planned after the first
+stable release.
+
+### OpenGL level and test results
+
+The guest reports renderer `virgl (Apple M5)`, OpenGL 4.1 in core and compatibility
+profiles, and OpenGL ES 3.0.
+
+| Test | Result |
+| --- | --- |
+| piglit, 9,196 tests of the `gpu` profile matching OpenGL 3.0 to 4.1, GLSL 1.30 to 4.10, uniform buffers, instancing, multisampling, geometry and tessellation shaders, buffer textures, sampler objects, primitive restart | 7,334 pass, 1,366 fail, 496 skipped; the VM process survives the run |
+| piglit, the 141 ES 3 tests | 36 pass, 2 fail (`varying-struct-centroid`, `nv_read_depth`), the rest skipped |
+| ES 3.0 probe program (framebuffer object on a surfaceless EGL display, one pixel read back per feature) | 23 probes pass |
+| glmark2 on a 4.1 context, three scenes, on `check2404`, `check2604`, `vk2604` | 1403, 1295 to 1368, 1417 |
+| glmark2 `build`, `texture`, `shading`, `terrain` on X11 | 1425 |
+| Stellarium (requests 3.3 core, receives 4.1 core) | Sky and landscape drawn |
+| SuperTuxKart (ES 3.0 build for arm64), advanced pipeline | 116 frames/s average in a race |
+| Firefox with hardware WebRender and a WebGL 2 page; Ptyxis (GTK 4) | Drawn correctly on both releases |
+| Idle desktop | VM helper and VM XPC service under 1% host CPU |
+
+The piglit failures: about 1,000 in double-precision arithmetic (GLSL 4.00 and 4.10); 145
+in GLSL 1.30 (clip distances, where a generated shader uses `clip_dist_temp` undeclared,
+and interpolation of the old colour variables); 111 multisample tests; 47 tessellation
+tests (wrong colours). The causes are unknown; some may be faults of Apple's OpenGL.
+
+An early full run of `glmark2-es2-wayland` at 800x600 (virglrenderer 1.3.0, guest limited
+to ES 3.0 and OpenGL 2.1; not re-verified) compared virgl with llvmpipe on 4 cores:
+
+| Scene | virgl | llvmpipe |
+| --- | --- | --- |
+| build | 1234 FPS | 1052 FPS |
+| texture (linear) | 1261 FPS | 1585 FPS |
+| shading (phong) | 1225 FPS | 441 FPS |
+| bump (high-poly) | 1187 FPS | 258 FPS |
+| desktop (blur) | 859 FPS | 147 FPS |
+| jellyfish | 1214 FPS | 264 FPS |
+| terrain | 271 FPS | 15 FPS |
+| refract | 952 FPS | 44 FPS |
+| Score | 1132 | 662 |
+
+In that run the memory of the VM helper rose from 155 MB at start to about 550 MB after
+two full benchmark runs and then held (not re-verified).
+
+### Limits and known faults
+
+- **OpenGL 4.2 and later are unavailable.** Apple's OpenGL ends at 4.1. Compute shaders
+  and shader storage buffers are absent; Blender (requires 4.3) does not run.
+- **Double-precision shader arithmetic gives wrong results** in many cases.
+- **A guest program can end its virtual machine.** Three of the faults above were crashes
+  or aborts inside Apple's OpenGL on valid requests, and more are to be expected. The whole
+  `gpu` profile of piglit once hung the GPU ("Caused GPU Hang Error"), on which Apple's
+  OpenGL calls `abort()`; the test responsible is unknown. Only rendering in a separate
+  process would contain such faults.
+- Xwayland logs `vrend_clear_surface: Illegal surface 0` at session start on 24.04, and the
+  guest kernel logs a few failed commands (`response 0x1200`). No visible effect was seen.
+- Zink (OpenGL on Vulkan) does not raise the OpenGL level; see section 8.
+
+### Debugging aids
+
+- `TOPWORK_GL_PROBE=1`: logs which device command leaves a GL error.
+- `TOPWORK_GL_LEGACY=1`: holds the guest at OpenGL 2.1 and ES 2.0, to separate an ES 3.0
+  problem from other problems.
+- `VIRGL_DUMP_SHADERS=1`: writes every host shader to `vm.log`. The debug flags of
+  virglrenderer are compiled out of release builds, and its own log file is buffered and
+  loses its end when the process dies.
+- piglit in the guest with verbose output streamed to the Mac over SSH: the last line
+  names the test when the VM process dies.
+
+## 8. Vulkan in the guest (Venus)
+
+The Vulkan option gives the guest Vulkan 1.4 through the Venus driver of Mesa,
+virglrenderer and MoltenVK. It is experimental. This section covers the components, the
+16 KB page alignment that determines the kernel requirement, the verification status and
+the evaluation of Zink.
+
+### Components
+
+- **Host Vulkan driver.** MoltenVK 1.4.2 from Homebrew (Vulkan 1.4 on Metal) is copied
+  into the app bundle, where virglrenderer loads it by name. virglrenderer opens
+  `libvulkan.dylib` before `libMoltenVK.dylib`.
+- **virglrenderer.** The main branch is required: only main runs Venus on macOS, with the
+  render server as a thread in the process (`-Drender-server-mode=thread`) and memory
+  shared by pointer instead of Linux file descriptors.
+- **Device.** With `vulkan` or `customGPUVulkan`, the device offers
+  `VIRTIO_GPU_F_RESOURCE_BLOB`, `VIRTIO_GPU_F_CONTEXT_INIT`,
+  `VIRTIO_GPU_F_BLOB_ALIGNMENT` (bit 5, with `blob_alignment` = 16384 at offset 16 of the
+  device configuration), an 8 GB host-visible shared memory region (ID 1) and the VENUS
+  capset (4). Commands: `RESOURCE_CREATE_BLOB`, `RESOURCE_MAP_BLOB`,
+  `RESOURCE_UNMAP_BLOB`, `SET_SCANOUT_BLOB`, context creation with a capset, and fences on
+  per-context timelines. The Vulkan backend is started only for such machines.
+- **Framework API.** `VZVirtioSharedMemoryRegionConfiguration` advertises the region (the
+  guest kernel logs `Host memory window: 0x400000000 +0x200000000`).
+  `VZVirtioSharedMemoryRegion.mapMemory` maps a host pointer into it; it must be called on
+  the device queue (it asserts otherwise), and pointer, offset and size must be multiples
+  of 16 KB.
+
+### Page alignment and the kernel requirement
+
+The guest kernel assigns offsets in the region in 4 KB steps, and the framework refuses a
+mapping whose offset is not a multiple of 16384. `VIRTIO_GPU_F_BLOB_ALIGNMENT` is the
+upstream solution: the device states an alignment, the kernel passes it on, and Mesa rounds
+blob sizes up to it. Linux has the feature from 7.2 (absent in 7.1, present in 7.2 and 7.3
+in the kernel source). Mesa 26.2.4 of Ubuntu 26.04 has the code (`gpu->blob_alignment` in
+`vn_renderer_virtgpu.c`); the 7.0 kernel of Ubuntu 26.04 does not report the value.
+
+- With `vulkan`, cloud-init adds `resolute-proposed`, pinned at priority 100, and installs
+  `linux-image-generic-hwe-26.04-edge` from it (7.3.0-10 at the time of writing) and
+  `vulkan-tools`. The kernel logs `+blob_alignment`, and the unmodified Mesa places every
+  blob on a 16 KB boundary.
+- The option is offered in the New sheet for Ubuntu 26.04 with GPU acceleration and is
+  fixed at creation (`Settings.vulkanReleases`).
+- With `customGPUVulkan` on a guest with an older kernel, the desktop works and Vulkan
+  programs fail when a mapping is refused.
+- A 64 KB-page guest kernel is untested.
+
+### Verification
+
+Verified on a new virtual machine (`--create vk2604 --release=resolute --vulkan`), over
+SSH and from frame dumps:
+
+- Install in about 11 minutes (before the base image existed); kernel 7.3.0-10 with
+  `+blob_alignment`; no package upgradable from `-proposed`.
+- `vulkaninfo`: `deviceName = Virtio-GPU Venus (Apple M5)`, `apiVersion = 1.4.343`,
+  `driverName = venus`, `driverInfo = Mesa 26.2.4`.
+- `vkcube` on the GNOME desktop at 60 frames/s, 0 device errors, every mapping aligned.
+- virgl OpenGL, shared folder, virtio sound sink and source work on the same machine.
+- Over SSH the Vulkan device is visible only while a desktop session is logged in, because
+  device permissions come with the seat.
+
+Open:
+
+1. Only `vkcube` and `vulkaninfo` were run. Conformance tests, real applications,
+   benchmarks and long runs are outstanding, and the output was never viewed on a screen.
+2. The kernel comes from `-proposed` and is therefore a kernel in testing; the metapackage
+   follows whatever is published there. When a 7.2 or later kernel reaches
+   `resolute-updates`, the extra pocket is to be removed.
+3. virglrenderer is an unreleased commit, and MoltenVK is taken from Homebrew as built
+   there.
+
+### Zink and KosmicKrisp
+
+Zink (OpenGL on Vulkan) was evaluated as a route to OpenGL above 4.1 and was rejected.
+
+- On MoltenVK, Zink does not start: it requires `nullDescriptor`, which MoltenVK lacks.
+- KosmicKrisp (the Vulkan driver of Mesa on Metal, from Homebrew `mesa` 26.3.1) runs
+  `vkcube` as MoltenVK does, and Zink starts on X11
+  (`MESA_LOADER_DRIVER_OVERRIDE=zink glxinfo`). Zink then offers OpenGL 2.1 without a core
+  profile, because the Vulkan device lacks `geometryShader`,
+  `VK_EXT_transform_feedback` and `fillModeNonSolid`; these are gaps of Metal.
+- Zink on Wayland EGL fails to create its screen and falls back to llvmpipe (the device
+  has no dma-buf or DRM-modifier extensions; cause unconfirmed).
+- glmark2 on X11 (`build`, `texture`, `shading`, `terrain`): Zink 730, virgl 1425.
+
+MoltenVK remains the host driver, and OpenGL remains on virgl. Nothing of the KosmicKrisp
+test is part of the build.
+
+## 9. Guest channel and guest agents
+
+Communication between the VM helper and the guest uses vsock. Four ports are in use, each
+served by a different guest component. This section lists them and describes the guest
+channel on port 5000; the other ports are described with their features.
+
+| Port | Listener | Guest component | Purpose |
+| --- | --- | --- | --- |
+| 5000 | Host (`GuestChannel`, `VZVirtioSocketListener`) | `guest/topwork-agent.py`, systemd service, unprivileged; `guest/topwork-halting.py` | Guest channel: ping, clock, power-off, login screen |
+| 5001 | Guest | `topwork-agent.py` | Port forwarding (section 11) |
+| 5002 | Guest | `guest/topwork-session-agent.py`, systemd user unit of the graphical session | Files dropped on the desktop window (section 11) |
+| 5003 | Guest | `guest/programs/programs-runner.py`, systemd user unit `topwork-apps.service` | Linux programs (section 12) |
+
+### Guest channel on port 5000
+
+- The host listens and the guest connects. The agent can then start, stop and restart
+  without polling by the host, and the host needs no guest address. The agent retries
+  every 2 s.
+- The listener is set up after `start` succeeds, on the main queue, which is the queue of
+  the machine. `VZVirtioSocketDevice` exists only on the running machine
+  (`vm.socketDevices`).
+- The protocol is one line of text per message:
+
+  | Message from the host | Effect in the guest |
+  | --- | --- |
+  | `ping` | Answered with `pong`. Sent on each connection and by "Virtual Machine > Ping Guest Agent" |
+  | `time <seconds>` | The clock is set when it differs by more than 0.5 s. Answer: `time ok <difference>` |
+  | `poweroff` | Normal power-off |
+  | `poweroff now` | `systemctl poweroff --check-inhibitors=no` |
+  | `desktop on`, `desktop off` | The login screen is started or stopped (from the source; section 13) |
+
+  The guest sends `halting` as the last step of a power-off (section 10).
+- The agent runs with `DynamicUser=yes`, limited to the vsock and Unix socket families. Its
+  only added privilege is `CAP_SYS_TIME`. For privileged actions it creates a file in
+  `/run/topwork-agent`; a path unit (`topwork-poweroff.path`, `topwork-desktop.path`)
+  starts a root service that removes the file and calls `systemctl`.
+- The channel is unauthenticated: any process in the guest can connect. The host must
+  treat everything received as untrusted.
+- Measured: round trips of 0.4, 7.5 and 0.4 ms; the agent connected 3 s after the start of
+  the machine, before the login screen; after a restart of the agent the disconnect and
+  the new connection were logged within the same second. The connection survives a pause
+  and resume.
+- `guest/install-agent.sh` installs the current agents in an existing guest. Virtual
+  machines created with 0.1.0 keep their agent until this script is run; the application
+  offers no update for the agents.
+
+## 10. Sleep, clock, shutdown and quitting
+
+This section covers the behaviour of a running virtual machine when the Mac sleeps, when
+the guest is shut down from the application, and when the application or the Mac session
+ends. The four subjects share the guest channel and the pause mechanism.
+
+### Sleep of the Mac
+
+- `VMWindow` pauses the machine on `NSWorkspace.willSleepNotification` and resumes it on
+  `didWakeNotification`. A pause made by the user is left as it is.
+- Reason: with the machine running through 14 hours of maintenance sleep and dark wakes,
+  a guest froze a few minutes after wake with all four virtual CPUs spinning (400% CPU in
+  the VM XPC service), no network and no answer on the guest channel. Pause and Resume did
+  not recover it. The cause is unproven. Recovery was Force Stop and a restart; the file
+  system and package state were intact.
+- Verified by a real lid close of 12 s (2026-12-06): "Host is going to sleep: VM paused",
+  "Host woke up: VM resumed", then `time ok +16.899`.
+- Unverified: a sleep of a whole night, and the state of sound, network, shared folders
+  and forwarded ports afterwards.
+
+### Clock
+
+The guest clock stops while the machine is paused. `time <seconds>` is sent on every
+resume and when the agent connects. Measured with `kill -TSTP`: pauses of 25.0 s and
+12.0 s were corrected at the moment of resume.
+
+### Shutdown of the guest
+
+`VMWindow.requestShutdown` proceeds in steps:
+
+1. At once: `poweroff` to the guest agent, and the virtual power button (`requestStop`).
+   Both are used because an agent of an early version does not know the command.
+2. After 20 s: `poweroff now`. This remains a normal shutdown: services stop and disks are
+   synced.
+3. After 90 s: forced stop, which is a power cut for the guest.
+4. At any time: when `halting` is received, the machine is stopped after
+   `VMWindow.stopAfterHalting` (4 s) if it still runs.
+
+- Reason for step 2: a program that holds a shutdown inhibitor blocks the power button
+  (`systemd-inhibit --what=shutdown --mode=block` reproduces it). On 26.04 an inhibitor
+  also blocks `systemctl poweroff` run as root.
+- Reason for step 4: on fresh clones, about half a minute after the first boot, Ubuntu
+  completed its shutdown ("Reached target poweroff.target") and the machine did not report
+  the stop; the forced stop at 90 s then reported "Internal Virtualization error". The
+  case was seen once or twice and was not reproduced in nine attempts on fresh 26.04
+  clones stopped 5 to 18 s after the first boot (all stopped in 4 to 11 s).
+  `guest/topwork-halting.py` is installed in `/usr/lib/systemd/system-shutdown`; systemd
+  runs it as the last step of a power-off, after file systems are unmounted or read-only.
+- The halting notice applies to virtual machines created with it in the seed and to
+  earlier ones after `guest/install-agent.sh`.
+- Measured with a user logged in: 4 s on 24.04 and 26.04; 24 s on 26.04 with an inhibitor.
+  A request at about 5 s of uptime takes about 10 s, because the guest does not yet listen
+  for the power button.
+- Verified on a new 26.04 virtual machine: "the guest is powering off" is logged in the
+  same second as the stop, 4 s after the request. The faulty case was not produced, so the
+  stop after the notice is untested.
+- If the faulty case recurs: `sample <pid>` of the VM process while it hangs, and
+  `kill -USR1 <pid>` for a picture of the screen.
+
+### Quitting and logout
+
+- `applicationShouldTerminate` answers "later" and confirms when the guest has stopped. An
+  answer of "cancel" would also cancel a logout or shutdown of the Mac.
+- Timers must be in the common run loop modes to fire during that wait.
+- `NSApp.terminate` must be called outside a block on the main dispatch queue: it waits
+  inside itself, and nothing else on that queue runs.
+- Unverified: a real logout or shutdown of the Mac with a virtual machine running.
+
+## 11. Host integration: folders, clipboard, audio, ports, files, USB
+
+This section covers the features that connect the Ubuntu desktop with the Mac. Shared
+folders, clipboard and audio use devices of the Virtualization framework. Port forwarding
+and file drop use vsock and the guest agents. USB pass-through uses the AccessoryAccess
+framework of macOS 27.
+
+### Shared folders
+
+- The folders are exported through one virtiofs device with the tag `hostshare`, mounted
+  read-write at `/mnt/host` from fstab. `~/Host` in the guest points to it.
+- Create, append, rename and delete work from both sides. Files created in the guest
+  belong to the host user on the Mac; everything is shown as `ubuntu` (uid 1000) in the
+  guest.
+- Measured with a 256 MB file: 2.1 GB/s write, 3.8 GB/s read (`dd`, one run, the read
+  probably cached).
+- `VMConfig.guestPath` translates a Mac path inside a shared folder to its guest path.
+
+### Clipboard on the desktop
+
+- The clipboard uses the SPICE agent port of the framework (`VZSpiceAgentPortAttachment`)
+  and `spice-vdagent` in the guest.
+- `spice-vdagent` is an X11 client. In the Wayland session it runs through Xwayland, which
+  GNOME starts at login, and Mutter bridges the X11 and Wayland selections. Its log line
+  "No SPICE display found for connector Virtual-1" has no effect; only its clipboard
+  function is used.
+- Verified in both directions by Carlos (Ctrl+C in the guest, Cmd+V on the Mac, and the
+  reverse) and by script (`pbcopy`/`pbpaste` against `wl-paste` and `xclip`), with
+  non-ASCII and multi-line text, and with GPU acceleration on 26.04.
+- `wl-copy` over SSH is unreliable as a test tool: it owns the clipboard only when its
+  helper window receives focus.
+
+### Audio
+
+- **Output.** The VirtIO sound card is the default PipeWire sink. Carlos heard the guest
+  chime on the Mac.
+- **Input** requires two things. The macOS microphone permission for the VM helper: without
+  it, reads from the capture device time out and the kernel logs
+  `virtio_snd: control message timeout`. A WirePlumber rule
+  (`guest/51-topwork-audio.lua`, `guest/51-topwork-audio.conf`): the card has playback on
+  `hw:0,0` and capture on `hw:0,1`, the standard profiles of PipeWire probe device 0 only,
+  and only the "Pro Audio" profile exposes both.
+- Verified on 24.04: `pw-record` from the default source returned non-silent data in four
+  runs of 4 to 5 s. On 26.04 only the presence of the capture device was checked.
+- Unverified: that recorded audio is intelligible; playback by ear after the switch to the
+  "Pro Audio" profile.
+- PipeWire logged a few `snd_pcm_avail after recover: Broken pipe` underruns. Apple's
+  hypervisor is not recognised as a virtual machine by PipeWire (`systemd-detect-virt`
+  reports `apple`, no `cpu.vm.name`), so its VM defaults (larger headroom) are not applied.
+  A rule that sets them by hand had no effect and is absent from the repository. This is
+  the starting point if audio crackles.
+
+### Port forwarding
+
+- The VM helper listens on the port of the Mac (`PortForwarder.swift`). For each
+  connection it connects to vsock port 5001 and sends `connect <port>`; the guest agent
+  connects to that port on the loopback address of the guest, answers `ok` and copies in
+  both directions.
+- Reason for vsock: development servers listen on `localhost` only by default, and the NAT
+  address of the guest does not reach those. The NAT address is the fallback when nothing
+  listens on vsock 5001.
+- The rules are the `portForwards` key of `config.json`. The VM helper watches the
+  instance directory and applies changes while running. `port-forwards.json` reports a
+  port that could not be opened, with the reason. A signal is unsuitable for this purpose:
+  a VM process of an earlier version would be ended by it.
+- `--forward <name> <ubuntu port> [mac port]` adds a rule from a terminal.
+- Verified with `curl`: a server on `127.0.0.1:8001` in Ubuntu answers at
+  `localhost:18101`; 200 MB arrives with the same SHA-256 at about 500 MB/s; 40
+  simultaneous requests are answered; `[::1]` works; a rule with `anyAddress` answers on
+  the LAN address of the Mac and a rule without it does not; removed ports close, new
+  ports open and a changed guest port takes effect while running; a Mac port in use and
+  port 80 are reported.
+- Gaps: TCP only. A client that connects to a closed guest port sees the connection close
+  after it opened, instead of a refusal. The Add and Remove buttons of the manager were
+  never clicked by a person; they call the same model functions as `--forward`.
+
+### Files dropped on the desktop window
+
+- The desktop window is registered for file drags. `FileSender` connects to vsock port
+  5002 and sends each file as `put <size> <path>` followed by the bytes, then `done`.
+- The receiver is `topwork-session-agent`, a systemd user unit of the graphical session,
+  because the system agent has no access to a home folder. It writes into the Downloads
+  folder, appends a number to a name already taken, converts decomposed accents of the Mac
+  to composed ones, refuses paths that leave the folder and sends a desktop notification.
+- `--send <name> <file or folder>…` does the same from a terminal.
+- Verified with `--send` on both releases: a name with spaces and `%`, a folder with a
+  subfolder and accented names, a 400 MB file (about 1 s, same SHA-256), repeated items
+  (" (2)"), a missing path (reported). Carlos confirmed a drop with the mouse on 26.04.
+  Whether the notification appeared is unknown.
+- A drop onto the program under the pointer is probably infeasible on the GNOME desktop:
+  during a drag on the Mac the view receives no pointer events, and a helper cannot fake
+  the pressed button that a drag into Wayland programs requires. Dragging from Ubuntu to
+  the Mac is undesigned. Both belong to the programs mode, where the compositor sees every
+  drag.
+
+### USB pass-through
+
+Status: experimental, implemented up to the first attach, which requires a USB device and
+a person at the Mac.
+
+- **Setting.** `usbPassthrough` in `config.json`, default off. The USB controller and the
+  USB menu exist only when it is on. The manager shows the toggle "USB pass-through
+  (experimental)" when the helper app carries the provisioning profile and macOS is 27.
+- **Entitlement.** `com.apple.developer.accessory-access.usb` is the capability "Claim USB
+  Accessory" of an App ID in the developer portal. It is available without a request and is
+  granted by a Developer ID provisioning profile. The profile in use is "Topwork VM
+  Developer ID" for the App ID `cl.brv.topwork`; it also grants
+  `com.apple.developer.networking.vmnet`, which is unused. The profile is kept outside the
+  repository (`PROFILE` in the Makefile).
+- **Bundle identifiers.** The profile is valid for one identifier, and the process that
+  attaches devices is the VM helper. The helper is therefore `cl.brv.topwork`, the manager
+  `cl.brv.topwork.manager`, and launchers `cl.brv.topwork.launcher.<vm>-<program>`.
+- **Build.** With a profile and a Developer ID, the profile is embedded in the helper
+  (`Contents/embedded.provisionprofile`) and the helper is signed with
+  `Resources/entitlements-usb.plist`. Without a profile the helper is signed with
+  `Resources/entitlements.plist` and the USB menu is absent.
+- **Implementation.** `USBPassthrough.swift`: an XHCI controller is added to the machine;
+  devices are listed with `AAUSBAccessoryManager`, attached with `VZUSBPassthroughDevice`
+  on `VZUSBController`, and shown in the USB menu of the VM process, ticked when attached.
+  Scripted: the request `usb` lists the devices in `vm.log`, `usb <name>` attaches or
+  detaches.
+- **Verified.** The helper starts with the entitlement (an ad hoc signed build with it is
+  killed at launch with signal 9). The listener is registered without error. The guest has
+  the controller (`lspci`: two Apple USB controllers; `lsusb`: buses 3 and 4). No USB
+  device was connected to the Mac, so no device has been attached yet.
+- **Open.** The first attach; the consent dialogue of macOS; behaviour while the helper has
+  no Dock icon (the framework documentation requires an ordinary application); devices in
+  use by macOS, such as a mounted USB stick; unplugging. Planned test devices: a USB
+  stick, a serial adapter and a webcam.
+- **Notarization.** A disk image built with the embedded profile and the USB entitlement
+  was accepted by Apple on 2026-12-08 (not published). With that build a program was
+  opened through its launcher and the USB device list was read.
+
+## 12. Linux programs as Mac windows
+
+Topwork offers two views of one virtual machine: the desktop in a window, and Linux
+programs as individual Mac windows. This section describes the second view. It covers the
+structure, the frame transport, the guest runner and its session environment, the
+launcher apps, input, the integration features, the installation and update of program
+support, measurements, verification status and gaps. Carlos decided on 2026-12-07 that
+both views are parts of the one product.
+
+### Structure
+
+- A headless Wayland compositor runs in the guest, one instance per program: `wdcomp`
+  from [Finestra](https://github.com/carlosbravoa/finestra) at the pinned commit 0cf0304,
+  with `guest/programs/wdcomp-gpu.patch`. `wdcomp` implements the Wayland protocols and
+  runs Xwayland for X11 programs.
+- `guest/programs/programs-runner.py` (the runner) listens on vsock port 5003 as the user.
+  For `run <scale> <command>` or `rungpu <scale> <command>` it starts `wdcomp` with that
+  program as its only client and the vsock connection as the frame channel of `wdcomp`
+  (fd 3). From then on the VM helper and `wdcomp` communicate directly.
+- On the Mac, `AppWindows.swift` keeps one `NSWindow` per Linux window. Messages are those
+  of `ipc.h` of Finestra plus the additions listed below.
+- The guest has two virtio-gpu devices. `wdcomp` selects the first render node whose
+  driver reports 3D (`VIRTGPU_PARAM_3D_FEATURES`). The program draws without a seat, so
+  the user must be in the group `render`.
+- The virtual machine must have GPU acceleration.
+- Alternatives that were considered: forwarding the Wayland protocol (waypipe, or the
+  cross-domain context of ChromeOS), which requires a complete compositor on the Mac;
+  keeping GNOME and showing each of its windows, as WSLg does; X11 only (Xpra, XQuartz),
+  which excludes Wayland programs and the GPU.
+
+Messages between `wdcomp` and the VM helper that are referred to in this file:
+
+| Message | Content |
+| --- | --- |
+| `F` | A damaged rectangle as zlib-compressed pixels (CPU path) |
+| `M` | A GPU frame: window, virtio-gpu resource number, rectangle of the window in the buffer, scale, alpha flag; 34 bytes |
+| `S` | Position and stacking of a subsurface |
+| `Y` | Clipboard text, in both directions |
+| `R` | Pointer shape (cursor-shape-v1) |
+| `V` | Start of a window move by the title bar of the program (`performDrag`) |
+| `E` | Number of Wayland clients |
+| `J` | xkb keymap from the Mac |
+| `K` | Close request for a window |
+
+### Frame transport
+
+- **GPU path (`rungpu`).** `wdcomp` offers `zwp_linux_dmabuf_v1` version 4. The program
+  draws with virgl on the GPU device of Topwork and hands over its buffers as dmabufs.
+  `wdcomp` imports each buffer on the render node and obtains its virtio-gpu resource
+  number (`DRM_IOCTL_PRIME_FD_TO_HANDLE`, then `DRM_IOCTL_VIRTGPU_RESOURCE_INFO`). On each
+  commit it waits for the fence of the buffer (`poll` on the dmabuf) and sends `M`. The VM
+  helper already holds that resource as a texture; it is copied on the GPU to an
+  `IOSurface`, cropped and shown. The buffer is returned to the program when the Mac
+  acknowledges the frame; if the program commits faster, only the newest buffer waits.
+- **CPU path (`run`).** `wdcomp` instructs the program to draw without the GPU and sends
+  each damaged rectangle with `F`. It is kept for comparison.
+- Frames are acknowledged at most 60 times per second per window, so that a program that
+  draws as fast as possible does not occupy a processor. `TOPWORK_APPS_FPS=0` removes the
+  limit.
+- `TOPWORK_APPS_READBACK=1` restores the read-back of each frame into memory.
+- The resource number is available for every buffer on the stock kernels of 26.04 (7.0)
+  and 24.04 (6.8), for GTK 4, Firefox and, on 26.04, plain EGL programs.
+- The dmabuf code accepts one-plane buffers only and trusts the size and format given by
+  the client.
+- The GPU changes to `wdcomp` remain a patch in this repository. Two general corrections
+  found in `wdcomp` are open as pull requests at Finestra.
+
+### Measurements
+
+Apple M5, guest Ubuntu 26.04 with 4 processors, scale 2, screen of the Mac locked. Guest
+CPU from `top` over 5 s, 100% = one processor. Host CPU is the VM helper.
+
+| Test | Path | Frames/s | Sent by the guest | Guest CPU | Host CPU |
+| --- | --- | --- | --- | --- | --- |
+| Text editor, 4000 lines, scrolling 12 px per frame, window 800x600 pt | CPU | 60 | 12.5 MB/s | 39% (wdcomp 30, program 9) | 32% |
+| same | GPU, with read-back | 60 | 2 kB/s | 3% | 37% |
+| same | GPU, frames on the GPU (current) | 60 | 2 kB/s | 3% | 11% |
+| glmark2 `shading`, 1600x1000 px | CPU | 59 | 16 MB/s | 172% (program 104, wdcomp 69) | 40% |
+| same | GPU, with read-back | 60 | 2 kB/s | 6% | 45% |
+
+- glmark2 score (frames drawn): 150 on the CPU path (llvmpipe), 1567 on the GPU path.
+  The host cost of the glmark2 test remains near 40% with frames on the GPU, because the
+  program draws about 1500 frames per second regardless of what is shown.
+- Calculator window 6 s after the launch of a stopped machine (`check2604`).
+- Text Editor with two files, machine stopped: window after 8 s.
+- Session end after the last window closed: 0.3 to 0.4 s for Calculator, Terminal, Text
+  Editor and Characters.
+- Firefox once took 28 s to open after a restart. Cold and warm opening times are
+  otherwise unmeasured.
+
+### The runner and the session environment
+
+The runner provides the list of programs and starts each program in an environment that
+matches an Ubuntu session.
+
+- **List.** `list` is answered with name, command, icon name and `MimeType` of every
+  desktop entry, and `icon <name>` with the icon as a 256-pixel PNG (located in the icon
+  themes and read with GdkPixbuf, which needs no display and reads SVG). The VM helper
+  fetches both when the machine starts and stores them under `apps/` in the instance
+  directory. Icons are fetched one at a time: when all were requested at once, half were
+  lost to the listen queue of the runner.
+- **Entries.** The list is keyed by the name of the desktop file. Of two entries with the
+  same name, the entry whose file is named like it keeps the name, and the other receives
+  the last part of its file name: "Terminal" (`org.gnome.Terminal`) and "Terminal
+  (Ptyxis)" (`org.gnome.Ptyxis`) on 26.04. Entries are left out as the desktop menu leaves
+  them out: `Hidden`, `OnlyShowIn`/`NotShowIn` that exclude `ubuntu:GNOME`, and a
+  `TryExec` that is not installed. Ptyxis, although `DBusActivatable`, is opened from its
+  `Exec` line.
+- **Changes.** The application folders and `/snap/bin` are checked every 3 s. On a change
+  the snap wrappers are rebuilt and `{"type": "programs"}` is sent to the Mac, which
+  requests the list again. Verified by adding and removing a desktop file.
+- **Session bus.** A `dbus-daemon` is started for each program, with the socket name of
+  the compositor in its environment, and is stopped when the compositor ends. Reason:
+  `gnome-terminal` is a messenger whose window belongs to a service started by the session
+  bus, and that service needs `WAYLAND_DISPLAY`.
+- **Desktop identity.** `XDG_CURRENT_DESKTOP=ubuntu:GNOME`, `XDG_SESSION_DESKTOP`,
+  `DESKTOP_SESSION`, `GNOME_SHELL_SESSION_MODE`, `XDG_DATA_DIRS` (with
+  `/usr/share/ubuntu`), `XDG_CONFIG_DIRS` and `XDG_MENU_PREFIX` are set. Reason: the
+  defaults of Ubuntu (Yaru theme, fonts) are settings overrides that apply only when
+  `XDG_CURRENT_DESKTOP` contains `ubuntu`, and Settings refuses to start outside GNOME.
+- **Snaps.** A snap requests a scope from systemd over the session bus, and the private
+  bus of a program has no systemd. A folder placed first in `PATH`
+  (`$XDG_RUNTIME_DIR/topwork-apps-snapbin`) holds a wrapper for `snap` and for every name
+  in `/snap/bin`; the wrapper sets `DBUS_SESSION_BUS_ADDRESS` to the bus of the user for
+  that command only. A script that calls `/snap/bin/…` by its full path bypasses the
+  wrappers. On the bus of the user, with a GNOME session also running, the first start of
+  a snap waited about 25 s for a portal (not re-verified).
+- **Programs started from a terminal** are windows of the session of the terminal: they
+  appear under the Dock icon of the terminal and end with it.
+- **Keyring.** The desktop portal requests `org.freedesktop.secrets` when it starts. On a
+  private bus the stock service (`gnome-keyring-daemon --start`) hands over to the keyring
+  daemon of the login session, which answers on the bus of the user, so the request ended
+  after 25 s. On 24.04, GTK programs wait for the portal before the first window, and
+  `gnome-terminal-server` exceeded the activation timeout of `gnome-terminal`. The private
+  bus is therefore given a data directory, first in `XDG_DATA_DIRS`, with a replacement
+  `org.freedesktop.secrets.service`.
+  Current replacement: one keyring daemon serves all programs on a bus
+  kept by the runner (`$XDG_RUNTIME_DIR/topwork-apps-keyring-bus`), with its own files in
+  `~/.local/share/topwork-apps/keyring` and a key file beside them, so that it is unlocked
+  without a password whether or not a desktop session is logged in.
+  `guest/programs/programs-keyring.py` takes the name `org.freedesktop.secrets` on the bus
+  of each program and relays calls and signals (`TOPWORK_KEYRING_BUS`). This keyring is
+  separate from the keyring of the desktop session and protects its content as the other
+  files of the user are protected. `scripts/test.sh` contains a check for it.
+  A first design with one keyring daemon per program on shared files lost entries: of six
+  entries stored by six programs at the same time, two were missing. With the single
+  daemon all six were stored. Verified on `kr26` (26.04) on 2026-12-09 with `secret-tool`:
+  an entry stored by one program was read by another, with a desktop session logged in and
+  without, with no password prompt; Text Editor opened in 2 s. On 24.04 the check of the
+  regression suite passed.
+- **Notifications.** `guest/programs/programs-notify.py` runs on each session bus that the
+  programs use. Where `org.freedesktop.Notifications` has no owner (the private bus of a
+  program) it is the service; where a desktop owns it (the bus of the user with GNOME
+  logged in, used by snaps) it listens with `busctl monitor` to `Notify` and to
+  `AddNotification` of GTK. Each notification is passed as a JSON line through a socket in
+  the runtime directory to the runner, and on a kept connection (`events`) to the VM
+  helper, which posts a Mac notification (`UNUserNotificationCenter`). While the desktop
+  window is on screen, notifications are left to the desktop. Actions, icons and closing
+  from the other side are unimplemented.
+- **Sound.** With lingering, PipeWire of the user runs without a login and owns the virtio
+  sound card; programs started by the runner find it through the runtime directory.
+- **Files.** `put <size> <name>` stores a file in `~/Topwork` in the guest; a name already
+  taken receives a number.
+- **Session end.** A session is ended by the Mac side 0.3 s after the number of Wayland
+  clients (`E`) drops while no window is left, and 10 s after its last window closed when
+  clients remain connected. Reason for the 10 s limit: helpers started by the bus (portals,
+  accessibility) connect to the compositor and would keep it alive.
+
+### Windows on the Mac
+
+- **Title bars.** GNOME programs draw their own. The Mac window has a transparent, empty
+  title bar and hidden buttons, so that it keeps the shadow, corners and resize edges of
+  macOS. Programs that expect the desktop to draw their title bar receive none.
+- **Transparency.** The windows are clear, so that the rounded corners that the program
+  leaves transparent show what is behind.
+- **Key window.** `LinuxWindow.canBecomeKey` tests `styleMask.contains(.titled)`. A test
+  against `.borderless` is always true, because `.borderless` is the empty option set.
+- **Pop-ups** are borderless child windows. `wdcomp` keeps pop-ups inside the window, so a
+  long menu scrolls where GNOME would let it extend beyond.
+- **Subsurfaces** (Firefox draws its page and interface in them) are layers in the Mac
+  window, placed and stacked according to `S`; the pointer is sent to the one under it. A
+  subsurface whose window is unknown, and the last picture of an unknown surface, are kept
+  and applied when the window is announced. Reason: Firefox creates the subsurface of a
+  menu before the surface of the menu itself.
+- **Resize.** GTK 4 takes a configured size as an upper bound and keeps a remembered
+  smaller size, so windows could shrink and never grow. `wdcomp` sends the `resizing`
+  state with sizes that come from the shell and drops it 300 ms after the last one. The
+  requested height is taken from the content rectangle, which excludes the title bar strip.
+- **Activation.** All Linux programs of a machine are windows of one process. The process
+  is activated only after the new window, or for a Dock click the window of the program,
+  has been made key, and never for the launch notice, which is a floating panel.
+  `NSRunningApplication.activate` without `ignoringOtherApps` is refused by macOS when
+  another application is active.
+- **Launch notice.** `LaunchNotice` is a small panel in the middle of the screen with the
+  icon of the program: "Starting Ubuntu…" while the guest is not up, "Opening <program>…"
+  until the first window, and the reason when the guest never answers.
+
+### Keyboard, pointer and clipboard
+
+- **Layout.** `MacKeymap.swift` queries the current layout of the Mac (`UCKeyTranslate`,
+  public Carbon API) for the 49 character keys alone, with Shift, with Option and with
+  both, and writes an xkb keymap: four levels per key, Option as the level-3 key (AltGr),
+  Mac dead keys as xkb dead keys. The text (about 3 kB; it includes the stock `evdev`,
+  `complete` and `pc+us` parts by name) is sent with `J`; `wdcomp` compiles it with
+  xkbcommon and sends it to every `wl_keyboard`. It is sent when a Linux window becomes
+  the key window and when the layout is changed in the menu bar.
+  `TOPWORK_APPS_KEYMAP=0` leaves the US layout of the guest.
+- **Option.** The right Option key always types (AltGr). The left Option key is Alt for
+  shortcuts, unless the layout needs Option for plain ASCII (`@ [ ] { } \ |` on Spanish,
+  German, French); then it also types and an Alt key is absent.
+- **Command** is sent as Ctrl, so Command-C, -V and -S act as a Mac user expects. A key
+  pressed with Command is sent to the Linux program and bypasses the application menu:
+  Command-Q closes the window of that program and leaves the machine running.
+- **Caps Lock** is sent as a press and a release for each change.
+- **Pointer shape.** The shape requested by the program is mapped to the nearest Mac
+  cursor.
+- **Clipboard**, text only: text copied by the program becomes the clipboard of the Mac;
+  the clipboard of the Mac is offered to the program when one of its windows becomes the
+  key window. Verified with Text Editor: paste from `pbcopy`, then select all and copy of
+  a 447 kB document to `pbpaste`.
+- Verified with `wev` and layouts chosen by name (`layout`): Spanish-ISO (ñ, Ñ, Option-2
+  @, Option-`[`, dead acute), French (a on Q, é, Shift for digits), German (z/y, ü,
+  Option-L @), US and ABC (left Option remains Alt, Option-E dead acute, Caps Lock).
+- Verified in a program: a terminal window running `cat > /tmp/k.txt`, keys sent through
+  AppKit (`type`). With `com.apple.keylayout.Spanish-ISO`: dead acute (key 39), `a`, `ñ`
+  (key 41), dead acute, `e`. With `com.apple.keylayout.LatinAmerican`: dead acute (key 33)
+  and the same letters. The file contains `áñé` twice (UTF-8 checked with `od`).
+- Unverified: typing on the physical keyboard, the layout change from the menu bar, input
+  methods that compose text.
+- Gaps: with a layout without Latin letters (Russian, Greek), Ctrl-C and similar shortcuts
+  do not match; the numeric keypad is unmapped; the ISO key beside the left Shift is
+  mapped and untested; input methods (Chinese, Japanese, Korean) are unhandled.
+
+### Launcher apps and the Dock
+
+- The Dock shows one icon per Mac process, and all Linux windows belong to the VM helper.
+  The launcher app of a program therefore stays running and serves as its Dock icon. The
+  VM helper has no Dock icon while it shows only programs (activation policy `accessory`;
+  `regular` when the desktop window is shown).
+- Every program is opened through a launcher. The manager creates one in
+  `<instance>/apps/launchers/<Program>.app` and opens it. "Add to Applications" and "Add
+  All to Applications" (also `--apps <vm> launchers`) create the same launchers in
+  `~/Applications/Topwork`, named "Calculator (check2604)", where Spotlight, Launchpad and
+  the Dock find them. Both copies have the same bundle identifier, so macOS treats them as
+  one application.
+- `Sources/TopworkLauncher` is a regular AppKit application without windows; a copy of it
+  is the executable of each launcher. Reason for a program instead of a shell script:
+  files opened with an application arrive as an event that a script cannot receive. Its
+  `Info.plist` names the machine and the command (`TopworkVM`, `TopworkCommand`,
+  `TopworkApp`).
+- On start the launcher runs `Topwork --apps <vm> launch <its pid> <command> <file>…`. A
+  click in the Dock or a selection with Command-Tab posts `raise <pid>`. A quit posts
+  `quit <pid>`, on which the windows of the program receive a close request, and the
+  launcher waits up to 8 s.
+- The VM helper keeps the launcher pid with each session, raises the windows of that
+  program on `raise`, and ends the launcher with SIGTERM when the last session of its
+  program has ended, when a launch is abandoned and when the machine stops. A launcher
+  also ends when the VM helper has gone.
+- **Signature.** Each launcher is signed ad hoc after it is created
+  (`/usr/bin/codesign --force --sign -`). Reason: the Developer ID signature of
+  `TopworkLauncher` does not cover the `Info.plist` and icon of the bundle, and macOS
+  reports such a launcher of a notarized build as damaged. A release check must open a
+  program from the built disk image.
+- **Icon.** `icon.icns` is written directly (a header and PNG entries `ic08` and `ic09`),
+  drawn at 82% of its square, with a badge in the lower right corner: the penguin of the
+  Topwork icon on a disc (`ProgramStore.drawBadge`, same measures as
+  `scripts/make-icon.swift`). The launcher sets the same picture on itself when it runs.
+  The grid of the manager shows the icons without the badge.
+- **Open With.** `CFBundleDocumentTypes` of the launcher lists the Mac types for the
+  `MimeType` values of the desktop entry (`UTType(mimeType:)`) with rank `Alternate`, so
+  the Finder offers the launcher under Open With and never makes it the default.
+  Launchers are registered with `LSRegisterURL`.
+- **Opening files.** A file inside a shared folder is opened in place through its guest
+  path, so saving writes to the Mac. Any other file is copied to `~/Topwork` in the guest
+  and the copy is opened; changes saved there stay in the guest. Folders outside shared
+  folders are not copied.
+- Limits of this arrangement: the menu bar shows "Topwork VM" while a Linux window is in
+  front; Mission Control and Command-` treat all Linux windows of a machine as windows of
+  one application; a click on a Linux window does not move its launcher to the front of
+  the Command-Tab order. A structure with one Mac process per program is proposed in
+  `Docs/design-one-process-per-program.md`.
+
+### Requests to the VM helper
+
+- Requests are one file each in `<instance>/apps-requests/` (`LinuxApps.post`). Reason: a
+  single request file can lose one of two requests written at the same moment.
+- A request is written under a name that starts with a dot and then renamed; the reader
+  skips dot names. Reason: `String.write(atomically: true)` places its temporary file in
+  the same folder under a visible name, and each request was read twice.
+- The single file `apps-request` is still read; `--apps` writes the test verbs to it. The
+  verbs are listed in section 15.
+
+### Manager and the two views
+
+- The manager shows a Programs section for machines with GPU acceleration: a grid of
+  icons read from `apps/`, available while the machine is stopped. The programs are read
+  together with the list of machines. A running machine without a list shows "Loading the
+  list of programs…". A second click within 1.5 s is ignored.
+- The Dock menu of the manager (`applicationDockMenu`) has an Applications entry with the
+  programs of the machines, one submenu per machine when there are several, and a Show or
+  Hide Desktop entry per running machine.
+- **Start for a program.** `Topwork --apps <vm> open <command>` writes the request and
+  starts a stopped machine with `--programs`: the desktop window stays hidden, and the
+  runner is tried every 2 s for up to 3 minutes. The machine stays up after the last
+  program window closes.
+- **Idle shutdown.** With `programsIdleMinutes` above 0, a machine whose desktop window is
+  hidden shuts down that long after the last program closed, including a machine that was
+  started as a desktop. The setting is read every 20 s, so a change applies to a running
+  machine. Verified with 1 minute.
+- **Switching.** `AppDelegate.showDesktop` and `hideDesktop` are triggered by the requests
+  `desktop` and `hidedesktop`, by "Hide Desktop" in the Virtual Machine menu, and by the
+  close button of the desktop window when the machine also shows programs or was started
+  for them (`VMWindow.onCloseRequest`). On a machine used only as a desktop the close
+  button shuts it down.
+- The manager reads the state from `<instance>/desktop-shown`. Its button reads "Show
+  Desktop" or "Hide Desktop" and the status line "Running, desktop hidden".
+- The Dock icon of the VM helper takes the icon of the program whose window has the
+  keyboard (not re-verified since launchers became the Dock icons).
+- The views are separate sets of windows: a program opened as a Mac window is absent from
+  the desktop, and a program started on the desktop is absent from the Mac. They share
+  files, settings and services. A single-instance program open in one view may answer a
+  second start in the other view by using the first.
+- **Login screen.** `desktop off` is sent when the desktop window is hidden and
+  `desktop on` when it is shown. `topwork-desktop.service` then stops or starts
+  `display-manager.service`; the login screen uses about 700 MB. A logged-in desktop
+  session is never stopped. Verified on `mem26` (26.04) on 2026-12-09: the login screen
+  was inactive 6 s after a start for programs, active after Show Desktop (login screen
+  seen in a frame dump), and inactive again after Hide Desktop. Stopping with a logged-in
+  session was not tested. Virtual machines created before this change keep the login
+  screen running.
+
+### Installation and update of program support
+
+Program support is the set of files in `guest/programs`: `programs-runner.py`,
+`programs-notify.py`, `programs-keyring.py`, `install.sh`, `install-base.sh` and
+`wdcomp-gpu.patch`. In the app bundle they are in `Contents/Resources/guest/programs`,
+with `programs-setup.sh`, `guest-ssh.sh` and `guest-ip.sh` in
+`Contents/Resources/scripts`. Three mechanisms install or update it.
+
+- **Base image.** `guest/template-user-data.yaml` writes the files to
+  `/usr/local/lib/topwork-apps` and runs `install-base.sh`. The script installs the build
+  packages, builds `wdcomp` from Finestra at the pinned commit with the patch, and enables
+  `/etc/systemd/user/topwork-apps.service` for all users (`systemctl --global enable`).
+  The unit has `ConditionGroup=render`.
+- **Set Up Programs.** The manager button and `Topwork --programs-setup <vm>` run
+  `scripts/programs-setup.sh`, which copies the files to the guest over SSH and runs
+  `install.sh`: build tools, the Finestra clone, the user added to `render`, and the
+  runner as a service of the user in `~/.config/systemd/user` with lingering. It requires
+  the SSH key of the Mac in the guest and Internet access, and takes about 1 minute. A
+  setup interrupted by the restart of the first boot is retried three times, 20 s apart.
+  It remains for virtual machines created from a base image without program support.
+- **Precedence.** A unit installed by `install.sh` in `~/.config/systemd/user` takes
+  precedence over the unit of the base image.
+- **Update from the app.** `version` is answered by the runner with a SHA-256 over the
+  installed files. `update <size>` receives a tar archive of the files and runs the
+  installer in a transient unit (`systemd-run --user`): `sudo -n sh install-base.sh` for an
+  installation in `/usr/local/lib`, `sh install.sh` for an installation in the home
+  directory. The answer is `busy` while a program is open. `install-base.sh` builds the
+  compositor only when the pinned commit or the patch differs from `built-from`, copies
+  the files, and restarts the service of logged-in users. The version is compared once
+  after each start of a virtual machine (`LinuxApps.updateProgramSupport`), and the update
+  is sent when it differs and no program is open. The result is judged by the version that
+  the restarted runner reports.
+- A runner from 0.4.1 or earlier does not know `version` and is left unchanged; Set Up
+  Programs replaces it.
+- Verified on `base26` and `base24`: a line was appended to the installed
+  `programs-notify.py`; after the next start the log shows "program support updated"
+  within 4 s, and the file is restored. On `base26`, `built-from` was also overwritten; the
+  compositor was built again and Calculator opened afterwards.
+- The names `/usr/local/lib/topwork-apps` and `topwork-apps.service` are fixed. Runner
+  output: `journalctl --user -u topwork-apps`.
+
+### Verification status
+
+Seen by Carlos on screen (26.04): windows are drawn correctly and move smoothly, Firefox
+included; typing works after the key-window correction; the Dock icon per program.
+
+Verified by script on 26.04 (`check2604`):
+
+- gnome-calculator, gnome-text-editor, Firefox (snap), weston-simple-egl and glmark2 on
+  the GPU path; three programs at once.
+- List and icons (25 programs), a launcher opened with `open`, the machine started without
+  its desktop window.
+- `open -a "Text Editor (check2604)"` with one file outside and one inside a shared
+  folder.
+- Notifications from all three forms arrive in the VM helper. macOS refused to show them
+  ("not allowed for this application") because the permission request had not been
+  answered.
+- `pw-play` started by the runner: stream on the virtio sink, card running.
+- Two launchers running; quit sent to one launcher closed the window of its program;
+  closing a window ended its launcher.
+- Desktop shown, hidden, program opened, desktop shown and hidden again: the window
+  visibility and `desktop-shown` followed each step.
+- Text Editor, Terminal, Ptyxis and Settings are displayed within 1 s.
+
+Verified by script on 24.04 (`check2404`, 8 GB, 2026-12-08):
+
+- `Topwork --programs-setup check2404` completes; 24 programs are listed.
+- Calculator, Text Editor, Terminal, Files, Settings and Firefox are displayed within
+  about 1 s (Firefox 2 s) and are drawn correctly with the Yaru theme. Text typed by
+  script appears in Text Editor. The menu of Text Editor is displayed as a popup.
+
+Unverified:
+
+- On screen: the Programs section and buttons of the manager, launchers in Spotlight, Open
+  With in the Finder, a notification, sound by ear, Firefox notifications and sound, raise
+  by Dock click, Command-Tab, the close button of the desktop window, the Dock menu, the
+  position of pop-ups, window move by the title bar of the program, cursor shapes, focus
+  between windows, the corners of menus.
+- On 24.04: use by a person, snaps from a terminal, notifications, sound, opening files
+  from the Finder, launchers in the Dock.
+- Xwayland programs on the GPU path.
+- While the screen was locked, the window server listed windows at 0.9 of their size and
+  kept a closed window listed. One check on screen that a closed window disappears is
+  outstanding.
+
+### Gaps
+
+- Clipboard content other than text; drag and drop.
+- `es2gears_wayland` (libdecor) draws only a strip 43 pixels high on both paths.
+- The requirements of a guest without any GNOME session are unexamined.
+- The runner in a virtual machine created from a base image without the update mechanism
+  stays as old as that base image until Set Up Programs is run.
+
+## 13. Guest memory
+
+Measured on `check2604` (26.04, 4096 MiB, kernel 7.3.0-10) immediately after a start for
+its programs, with no program open and with automatic login enabled in that machine
+(`/etc/gdm3/custom.conf`; set by hand). The values predate base image version 3.
+
+- `MemTotal` is 3,462,896 kB of 4,194,304. The kernel reserved 833 MB at boot, of which
+  512 MB for the crash kernel (`crashkernel=…4G-32G:512M…`, from `kdump-tools`, enabled by
+  default on 26.04).
+- `free`: 1870 MB used, 472 free, 1511 available. No swap.
+- By cgroup (`memory.current`, anonymous part in brackets): `user@1000.service` 2050 MB
+  (1094), of which `session.slice` 1154 (779) and `app.slice` 829 (281); `system.slice`
+  521 (270).
+- Largest processes of the GNOME session: gnome-shell 207 MB PSS, the desktop icons
+  extension 63, mutter-x11-frames 50, Xwayland 42, four evolution processes about 130, two
+  gjs services 57, ibus about 75.
+- `topwork-apps.service`: 76 MB anonymous (runner 51 MB PSS, which includes the image
+  library loaded for icons; notification helper 24).
+- With the desktop session, Ptyxis, Files, Text Editor, a snap installation and Firefox
+  open at once, 66 MB were free and `kswapd` was busy; Firefox felt sluggish. 4 GB is
+  little for the desktop and the programs together.
+
+Measures implemented in base image version 3 and in the guest agent, measured on `mem26`
+(26.04, 8192 MiB) on 2026-12-09 and compared with `kr26` (same size, base image
+version 2):
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Removal of `kdump-tools` and its crash-kernel reservation | `MemTotal` 7,580,120 kB | `MemTotal` 8,104,408 kB (512 MB more) |
+| Compressed swap (`systemd-zram-generator`, half of the memory, zstd) | No swap | 3.9 GB on `/dev/zram0` |
+| Login screen stopped while only programs are used | 1,616 MB used with no program open | 716 MB used with no program open |
+
+With the desktop window shown and nobody logged in, 1,503 MB were used on `mem26`.
+
+Unmeasured: the same values on Ubuntu 24.04 and with 4 GB; the behaviour under memory
+pressure with zram.
+
+## 14. Build, signing and release
+
+This section lists the facts of the build that are not evident from the `Makefile`.
+
+- **Targets.** `make build`, `make open` (manager), `make run INSTANCE=<name>` (one
+  instance with logs in the terminal), `make test`, `make dist` (disk image),
+  `make notarize`, `make ip`, `make ssh`.
+- **Dependencies.** virglrenderer is built once into `vendor/` and linked statically.
+  libepoxy and MoltenVK are taken from Homebrew, copied into `Contents/Frameworks` and
+  found by rpath. `otool -L` on the built application shows only system libraries and
+  those. The application was never run on a second Mac or on a Mac without Homebrew (not
+  re-verified).
+- **Signing.** A "Developer ID Application" certificate in the keychain is used when
+  present, with the hardened runtime; otherwise the build is signed ad hoc, which is
+  sufficient on the Mac that built it. `make SIGN_ID=-` forces ad hoc.
+- **Timestamp.** A timestamp from Apple's server is requested only for `dist` and
+  `notarize`. Reason: when the server does not answer, the bundle is left half signed and
+  the VM process is killed at start ("Code Signature Invalid"). Running the build again
+  corrects this.
+- **Notarization.** `make notarize` submits the disk image with `notarytool` (keychain
+  profile `topwork`), staples the ticket and checks it with `spctl`.
+- **USB.** See section 11 for the provisioning profile and entitlements.
+- **Version.** The About panel shows the version and the commit of the build
+  (`CFBundleVersion`).
+- **Release check.** A program must be opened through its launcher from the built disk
+  image before publication (section 12, launcher signature).
+- The error type of the application is `TopworkError`.
+
+## 15. Test aids
+
+The aids below allow tests without a person at the screen. They are grouped by mechanism:
+command-line switches, request verbs, signals and environment variables.
+
+### Command-line switches of `Topwork`
+
+| Switch | Purpose |
+| --- | --- |
+| `<name>` | Runs one virtual machine in this process |
+| `<name> --programs` | Starts the machine for its programs; the desktop window stays hidden |
+| `--create <name> [--release=<codename>] [--new-base] [--vulkan] [--password-stdin] [shared folder]` | Creates and starts a virtual machine as the New sheet does with its default values |
+| `--forward <name> <ubuntu port> [mac port]` | Adds a forwarded port |
+| `--send <name> <file or folder>…` | Copies files into the Downloads folder of a running machine |
+| `--programs-setup <vm>` | Runs Set Up Programs |
+| `--apps <vm> <verb> …` | Sends a request to the VM helper (next table) |
+| `--apps <vm> launchers` | Creates all launchers in `~/Applications/Topwork` |
+| `--apps <vm> start <program name>` | Opens a program as a click in the manager does |
+| `--snapshot <manager\|new\|instance name> <png>` | Renders a view of the manager to a picture |
+| `--convert-qcow2 <image> <raw>` | Runs the image converter |
+
+### Request verbs
+
+Requests are passed with `--apps <vm> …` or written to the request files (section 12).
+
+| Verb | Effect |
+| --- | --- |
+| `list` | Prints the installed programs: name, tab, command |
+| `run <scale> <command>`, `rungpu <scale> <command>` | Opens a program on the CPU or GPU path; scale 2 for a Retina screen |
+| `open <command>` | Opens a program; starts a stopped machine |
+| `openfiles <command> <file>…` | Opens files with a program; words separated by tabs |
+| `launch <pid> <command> <file>…`, `raise <pid>`, `quit <pid>` | Sent by launchers |
+| `desktop`, `hidedesktop` | Shows or hides the desktop window |
+| `usb`, `usb <name>` | Lists USB devices in `vm.log`; attaches or detaches one |
+| `programs` | Fetches the program list from the runner again |
+| `dump` | Logs the Mac windows and writes, per Linux window, `app-<id>.png` (composed pictures) and `app-<id>-view.png` (the view as AppKit draws it, layers included) |
+| `click <id> <x> <y>` | Pointer click; positions in points |
+| `key <id> <evdev code>` | Key press and release sent to the guest, bypassing AppKit |
+| `combo <id> <evdev code>…` | Keys pressed in order and released in reverse |
+| `type <id> <Mac key code>` | Key event through `NSWindow.sendEvent`, as the keyboard sends it |
+| `layout <id> [input source id]` | Sends the keymap of the Mac layout or of a named layout |
+| `scroll <id> <x> <y> <pixels per step> <steps>` | One scroll step per display frame |
+| `resize <id> <width> <height>` | Sets the content size of the window |
+| `offer <id>` | Offers the clipboard of the Mac to the program |
+| `focus <id>` | Activates the application and makes the window key |
+| `close <id>` | Sends a close request |
+
+### Signals to the VM helper
+
+| Signal | Effect |
+| --- | --- |
+| `SIGTERM`, `SIGINT` | Guest shutdown |
+| `SIGUSR1` | Writes `frame.png` (the surface) and `frame-view.png` (the view with the pointer layer) to the instance directory. Works while the screen is locked |
+| `SIGUSR2` | Steps the window through 1000x700, 1440x900 and 1280x800, for display resize tests |
+| `SIGTSTP` | Pauses or resumes the machine, as the menu does |
+
+### Environment variables of the VM helper
+
+| Variable | Effect |
+| --- | --- |
+| `TOPWORK_GL_PROBE=1` | Logs the device command that leaves a GL error |
+| `TOPWORK_GL_LEGACY=1` | Holds the guest at OpenGL 2.1 and ES 2.0 |
+| `VIRGL_DUMP_SHADERS=1` | Writes every host shader to `vm.log` |
+| `TOPWORK_READBACK=1` | Read-back path for the desktop display |
+| `TOPWORK_APPS_READBACK=1` | Read-back path for Linux windows |
+| `TOPWORK_APPS_FPS=0` | Removes the limit of 60 acknowledged frames per second |
+| `TOPWORK_APPS_KEYMAP=0` | Leaves the US layout of the guest |
+| `TOPWORK_APPS_DEBUG=1` | Logs every GPU frame of Linux windows |
+| `TOPWORK_POINTER_DEBUG` | Logs pointer image and position of the desktop display |
+| `TOPWORK_TEST_STALL_AFTER=<seconds>` | Holds the render thread once, to simulate a renderer hang |
+
+### Other aids
+
+- `scripts/guest-ip.sh <instance>` and `scripts/guest-ssh.sh` (`make ip`, `make ssh`).
+- `wev` in the guest for keyboard checks; a virtual mouse (uinput) for pointer checks.
+- Automatic login (`/etc/gdm3/custom.conf`) on test machines for checks that need a
+  logged-in session over SSH.
+
+## 16. Regression suite
+
+`make test` runs `scripts/test.sh` for `resolute` and `noble`: create, boot, agent ping,
+program list, program launch, keyring of programs, shared folder in both directions, port
+forward, shutdown. A passed run moves its virtual machine to the Trash; a failed run keeps
+it. The first run for a release builds the desktop base image. Requirements: `make build`
+done, an SSH key in `~/.ssh`, and a login session on the Mac.
+
+Result on 2026-12-08, before the keyring check was added: all nine checks passed on Ubuntu
+24.04 and 26.04, shutdown in 4 s on both. `Docs/1.0-beta-test-checklist.md` lists the
+checks that require a person.
+
+## 17. Planned work and limits
+
+This section collects the work that is planned, the questions that remain open and the
+limits that follow from the platform. Items already listed as "Open" or "Unverified" in
+the sections above are not repeated in full.
+
+### Tests that require a person at the Mac
+
+1. A sleep of a whole night with a virtual machine running; logout and shutdown of the Mac
+   with a virtual machine running.
+2. Moving the window between a Retina and a plain display; unplugging a display.
+3. The first USB attach.
+4. The on-screen checks listed in section 12, keyboard layouts and dead keys on the
+   physical keyboard, tearing of the desktop display.
+
+### Planned
+
+1. Each Linux program as a separate application to macOS (name in the menu bar, own entry
+   in Mission Control and Command-Tab); see `Docs/design-one-process-per-program.md`.
+2. Drag and drop between Mac and Linux windows.
+3. Input methods that compose text.
+4. The engine (virtual machine, GPU device, guest channel, image preparation) as a library
+   target of its own.
+5. Rendering in a separate process, to contain faults of Apple's OpenGL and to place a
+   boundary between guest GPU commands and the application.
+6. Vulkan with real programs and games; identification of what MoltenVK lacks for them.
+7. Repetition of the Zink test with newer KosmicKrisp and MoltenVK releases.
+8. Analysis of the failing piglit tests.
+9. Submission of the virglrenderer patches upstream, after the first stable release.
+10. Tests on other Macs and macOS versions.
+11. Smaller memory use of the runner (image library loaded for icons; one session bus and
+    one notification helper per program).
+12. UDP in port forwarding; an update of the guest agents offered by the application; a
+    live change of the display scale through the guest channel.
+
+### Limits of the platform
+
+- OpenGL 4.2 and later in the guest: Apple's OpenGL ends at 4.1 and is no longer
+  developed, and Zink requires Vulkan features that Metal lacks.
+- Vulkan on Ubuntu 24.04 and on the stock 26.04 kernel: Linux 7.2 or later is required.
+- Custom Virtio devices that depend on guest writes to the device configuration, such as
+  virtio-input.

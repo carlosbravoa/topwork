@@ -227,31 +227,93 @@ def snap_shims():
 
 
 BUS_OVERRIDES = os.path.join(RUNTIME, "topwork-apps-bus")
+# The keyring of programs opened as Mac windows: its files and the key that unlocks it.
+KEYRING = os.path.expanduser("~/.local/share/topwork-apps/keyring")
+
+
+def keyring_key():
+    """The file with the keyring's password, made on first use. None if it cannot be."""
+    path = os.path.join(KEYRING, "key")
+    try:
+        os.makedirs(KEYRING, mode=0o700, exist_ok=True)
+        if not os.path.exists(path):
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as file:
+                file.write(os.urandom(32).hex())
+    except OSError:
+        return None
+    return path
+
+
+KEYRING_BUS = f"unix:path={RUNTIME}/topwork-apps-keyring-bus"
+KEYRING_SERVICES = os.path.join(RUNTIME, "topwork-apps-keyring-services")
+
+
+def write_service(folder, script_text):
+    """A D-Bus data folder whose only service is `org.freedesktop.secrets`, run as the script."""
+    services = os.path.join(folder, "dbus-1", "services")
+    script = os.path.join(folder, "secrets")
+    os.makedirs(services, exist_ok=True)
+    with open(script, "w") as file:
+        file.write(script_text)
+    os.chmod(script, 0o755)
+    with open(os.path.join(services, "org.freedesktop.secrets.service"), "w") as file:
+        file.write(f"[D-BUS Service]\nName=org.freedesktop.secrets\nExec={script}\n")
+
+
+def start_keyring_bus():
+    """The bus of the keyring of all programs opened as Mac windows.
+
+    Without this, the keyring's service is started as `gnome-keyring-daemon --start` on
+    each program's private bus. With a desktop session logged in, that hands over to the
+    session's daemon, which never answers on the private bus: the caller waits 25 seconds
+    (on Ubuntu 24.04 every window came that late, because the desktop portal asks for the
+    keyring). Without a desktop session, the keyring is locked and asks for the login
+    password in every program.
+
+    Here one keyring daemon serves all programs. It has files of its own (KEYRING) and is
+    unlocked with a key kept beside them, so it needs no password, whether or not a
+    desktop session is logged in. It is apart from the keyring of the desktop session,
+    and it protects its contents as much as the user's other files are protected, not
+    more. The daemon is started on this bus when first asked for; programs-keyring.py
+    stands for it on each program's bus.
+    """
+    key = keyring_key()
+    if not key:
+        return
+    try:
+        write_service(
+            KEYRING_SERVICES,
+            "#!/bin/sh\n"
+            f'export XDG_DATA_HOME="{KEYRING}"\n'
+            f'control="{RUNTIME}/topwork-apps-keyring"\n'
+            'mkdir -p "$control" && chmod 700 "$control"\n'
+            "unset GNOME_KEYRING_CONTROL\n"
+            "exec /usr/bin/gnome-keyring-daemon --foreground --unlock --components=secrets "
+            f'--control-directory="$control" < "{key}"\n')
+        try:
+            os.unlink(KEYRING_BUS.split("=", 1)[1])
+        except OSError:
+            pass
+        environment = dict(
+            os.environ, XDG_DATA_DIRS=KEYRING_SERVICES + ":/usr/local/share:/usr/share")
+        for name in ("WAYLAND_DISPLAY", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+            environment.pop(name, None)
+        subprocess.Popen(
+            ["dbus-daemon", "--session", "--nofork", f"--address={KEYRING_BUS}"], env=environment)
+    except OSError as error:
+        print(f"no keyring for programs: {error}", flush=True)
 
 
 def bus_overrides():
-    """A data folder, first in the private bus's search path, that replaces one service.
-
-    The keyring's service (`org.freedesktop.secrets`) is started as
-    `gnome-keyring-daemon --start`, which hands over to the keyring daemon of the user's
-    login session if there is one. That daemon answers on the user's bus, never on the
-    private one, so the name is not taken and the caller waits 25 seconds. The desktop
-    portal asks for it when it starts, and every GTK program waits for the portal: on
-    Ubuntu 24.04 each window came 25 seconds late and the terminal not at all. Here the
-    service ends at once when such a daemon exists, and is started as usual otherwise.
-    """
-    services = os.path.join(BUS_OVERRIDES, "dbus-1", "services")
-    script = os.path.join(BUS_OVERRIDES, "secrets")
+    """A data folder, first in a program's private bus's search path, that replaces the
+    keyring's service with the stand-in for the keyring of all programs."""
     try:
-        os.makedirs(services, exist_ok=True)
-        with open(script, "w") as file:
-            file.write(
-                "#!/bin/sh\n"
-                f'[ -S "{RUNTIME}/keyring/control" ] && exit 1\n'
-                "exec /usr/bin/gnome-keyring-daemon --start --foreground --components=secrets\n")
-        os.chmod(script, 0o755)
-        with open(os.path.join(services, "org.freedesktop.secrets.service"), "w") as file:
-            file.write(f"[D-BUS Service]\nName=org.freedesktop.secrets\nExec={script}\n")
+        write_service(
+            BUS_OVERRIDES,
+            "#!/bin/sh\n"
+            f'export TOPWORK_KEYRING_BUS="{KEYRING_BUS}"\n'
+            f'exec /usr/bin/python3 "{os.path.join(HERE, "programs-keyring.py")}"\n')
     except OSError:
         return None
     return BUS_OVERRIDES
@@ -287,7 +349,9 @@ def take_file(connection, request):
 
 
 # The files of program support, as the app carries them in guest/programs.
-SUPPORT_FILES = ("install-base.sh", "install.sh", "programs-notify.py", "programs-runner.py", "wdcomp-gpu.patch")
+SUPPORT_FILES = (
+    "install-base.sh", "install.sh", "programs-keyring.py", "programs-notify.py", "programs-runner.py",
+    "wdcomp-gpu.patch")
 running_programs = 0
 running_lock = threading.Lock()
 
@@ -331,7 +395,8 @@ def update_support(connection, request):
             left -= len(data)
     with tarfile.open(archive) as tar:
         for member in tar.getmembers():
-            if member.isfile() and member.name in SUPPORT_FILES:
+            # Any plain file of the archive, so that a later version can add one.
+            if member.isfile() and os.path.basename(member.name) == member.name and not member.name.startswith("."):
                 with tar.extractfile(member) as source, open(os.path.join(folder, member.name), "wb") as target:
                     target.write(source.read())
     # Installed for all users (base image): as root, which the user of a Topwork virtual
@@ -528,6 +593,7 @@ def main():
     print(f"listening on vsock port {PORT}", flush=True)
     threading.Thread(target=pass_events, daemon=True).start()
     threading.Thread(target=watch_programs, daemon=True).start()
+    start_keyring_bus()
     # Notifications on the user's own bus (snaps use it, and a desktop session if there is one).
     if os.path.exists(os.path.join(RUNTIME, "bus")):
         environment = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f"unix:path={RUNTIME}/bus")

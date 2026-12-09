@@ -290,6 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             try? FileManager.default.removeItem(at: instance.desktopShownURL)
         }
+        vmWindow.guestChannel.desktopWanted = vmWindow.isOnScreen
     }
 
     @objc private func hideDesktopFromMenu(_ sender: Any?) { hideDesktop() }
@@ -448,6 +449,8 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         controller = ManagerWindowController()
         controller.show()
         NSApp.activate(ignoringOtherApps: true)
+        // Launchers made by an earlier version, or from another place of this app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { ProgramStore.refreshLaunchers() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -620,7 +623,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
     do {
         let instance = try Instance.load(name: CommandLine.arguments[2])
         guard InstanceStore.runningPID(instance.name) != nil else {
-            throw PoCError("“\(instance.name)” is not running.")
+            throw TopworkError("“\(instance.name)” is not running.")
         }
         let paths = CommandLine.arguments.dropFirst(3).map {
             URL(fileURLWithPath: $0).standardizedFileURL.path
@@ -695,7 +698,7 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     }
 }
 
-// Developer check: `--create <name> [--release=<codename>] [--vulkan] [--password-stdin] [shared folder]` does what the manager's New sheet does
+// Developer check: `--create <name> [--release=<codename>] [--new-base] [--vulkan] [--password-stdin] [shared folder]` does what the manager's New sheet does
 // with its default values, starts the virtual machine through the helper app, and exits.
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
     let ok = MainActor.assumeIsolated { () -> Bool in
@@ -706,6 +709,9 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
         for argument in CommandLine.arguments.dropFirst(3) {
             if argument.hasPrefix("--release=") {
                 model.draft.release = String(argument.dropFirst("--release=".count))
+            } else if argument == "--new-base" {
+                // Builds the base image of the release again, as the New sheet offers.
+                model.draftRebuildBase = true
             } else if argument == "--vulkan" {
                 model.draft.vulkan = true
             } else if argument == "--password-stdin" {
@@ -719,6 +725,7 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
             log("Error: --password-stdin read an empty password")
             return false
         }
+        if model.draftRebuildBase { ImagePreparer.discardBaseImage(release: model.draft.release) }
         let created = model.create(
             name: CommandLine.arguments[2], settings: model.draft, start: true, password: password)
         if let message = model.errorMessage { log("Error: \(message)") }

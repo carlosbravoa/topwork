@@ -41,7 +41,7 @@ if ! id -nG | tr ' ' '\n' | grep -qx render; then
     sudo usermod -aG render "$USER"
 fi
 
-for file in install-base.sh install.sh programs-runner.py programs-notify.py wdcomp-gpu.patch; do
+for file in install-base.sh install.sh programs-runner.py programs-notify.py programs-keyring.py wdcomp-gpu.patch; do
     if [ "$here" != "$home" ] && [ -e "$here/$file" ]; then cp "$here/$file" "$home/$file"; fi
 done
 rm -f "$home/wdrun.py" "$home/wdnotify.py"

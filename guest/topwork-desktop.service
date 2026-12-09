@@ -1,0 +1,17 @@
+[Unit]
+Description=Topwork: start or stop the login screen at the host's request
+
+[Service]
+Type=oneshot
+# While the virtual machine is used only for its programs, the login screen is stopped:
+# it takes about 700 MB. `desktop-on` starts it again when the desktop's window is shown.
+# A desktop session that is logged in is the user's work and is never stopped.
+# The request file is removed first, or the path unit would start this again and again.
+ExecStart=/bin/sh -c 'cd /run/topwork-agent || exit 1; \
+    if [ -e desktop-on ]; then rm -f desktop-on desktop-off; exec systemctl start display-manager.service; fi; \
+    rm -f desktop-off; \
+    for session in $(loginctl list-sessions --no-legend | awk "{print \$1}"); do \
+        if [ "$(loginctl show-session "$session" -p Class --value)" = user ] && \
+            loginctl show-session "$session" -p Type --value | grep -qE "wayland|x11"; then exit 0; fi; \
+    done; \
+    exec systemctl stop display-manager.service'

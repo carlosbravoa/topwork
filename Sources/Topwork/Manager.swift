@@ -100,6 +100,8 @@ final class ManagerModel: ObservableObject {
     @Published var draftName = ""
     @Published var draft = InstanceSettings()
     @Published var draftStartNow = true
+    /// New sheet: build the base image of the release again before the machine is made.
+    @Published var draftRebuildBase = false
     /// The password typed in the New sheet. Empty when the app is to generate one.
     @Published var draftPassword = ""
     @Published var draftPasswordRepeat = ""
@@ -132,6 +134,7 @@ final class ManagerModel: ObservableObject {
         draft = settings
         draftName = ""
         draftStartNow = true
+        draftRebuildBase = false
         draftPassword = ""
         draftPasswordRepeat = ""
         draftGeneratePassword = false
@@ -172,9 +175,11 @@ final class ManagerModel: ObservableObject {
                 try? FileManager.default.removeItem(at: instance.faultURL)
                 _ = InstanceStore.takeStalePID(instance.name)
                 errorMessage = fault + " Details are in \(instance.directory.path)/vm.log."
+                log("Fault reported: \(fault)")
             } else if InstanceStore.takeStalePID(instance.name) {
                 errorMessage = "The virtual machine “\(instance.name)” ended unexpectedly. Ubuntu was not shut down; "
                     + "its file system is checked at the next start. Details are in \(instance.directory.path)/vm.log."
+                log("Fault reported: “\(instance.name)” ended unexpectedly")
             }
         }
         refreshForwardStatus()
@@ -243,7 +248,7 @@ final class ManagerModel: ObservableObject {
                     atPath: instance.passwordHashURL.path,
                     contents: Data((SHA512Crypt.hash(password) + "\n").utf8),
                     attributes: [.posixPermissions: 0o600])
-                if !written { throw PoCError("Could not save the password.") }
+                if !written { throw TopworkError("Could not save the password.") }
             }
             reload()
             selection = instance.name
@@ -752,6 +757,13 @@ struct NewVMSheet: View {
                 }
                 Section {
                     Toggle("Start it now", isOn: $model.draftStartNow)
+                    if let days = ImagePreparer.baseImageAgeInDays(release: settings.release),
+                        days >= ImagePreparer.baseImageRefreshDays
+                    {
+                        Toggle("Build a new base image first", isOn: $model.draftRebuildBase)
+                        Text("The base image of \(settings.releaseTitle) is \(days) days old, and a new virtual machine starts with the packages of that day. Building a new one takes 8 to 15 minutes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Text("The first virtual machine of an Ubuntu release downloads Ubuntu and installs the desktop, which takes about a quarter of an hour. Later ones start in under a minute.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -764,6 +776,7 @@ struct NewVMSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Create") {
                     let password = model.draftGeneratePassword ? nil : model.draftPassword
+                    if model.draftRebuildBase { ImagePreparer.discardBaseImage(release: settings.release) }
                     if model.create(
                         name: name, settings: settings, start: model.draftStartNow, password: password)
                     {

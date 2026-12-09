@@ -16,14 +16,14 @@ enum QCOW2 {
         func read(at offset: UInt64, count: Int) throws -> Data {
             try input.seek(toOffset: offset)
             guard let data = try input.read(upToCount: count), data.count == count else {
-                throw PoCError("\(source.lastPathComponent) is truncated")
+                throw TopworkError("\(source.lastPathComponent) is truncated")
             }
             return data
         }
 
         let header = try read(at: 0, count: 112)
         guard header.be(UInt32.self, 0) == 0x5146_49fb else {
-            throw PoCError("\(source.lastPathComponent) is not a qcow2 image")
+            throw TopworkError("\(source.lastPathComponent) is not a qcow2 image")
         }
         let version = header.be(UInt32.self, 4)
         let clusterBits = Int(header.be(UInt32.self, 20))
@@ -31,13 +31,13 @@ enum QCOW2 {
         let l1Size = Int(header.be(UInt32.self, 36))
         let l1Offset = header.be(UInt64.self, 40)
         guard version == 2 || version == 3, (9...21).contains(clusterBits) else {
-            throw PoCError("Unsupported qcow2 image (version \(version), cluster bits \(clusterBits))")
+            throw TopworkError("Unsupported qcow2 image (version \(version), cluster bits \(clusterBits))")
         }
         guard header.be(UInt64.self, 8) == 0 else {
-            throw PoCError("qcow2 images with a backing file are not supported")
+            throw TopworkError("qcow2 images with a backing file are not supported")
         }
         guard header.be(UInt32.self, 32) == 0 else {
-            throw PoCError("Encrypted qcow2 images are not supported")
+            throw TopworkError("Encrypted qcow2 images are not supported")
         }
         if version == 3 {
             // Incompatible feature bits: 0 dirty, 1 corrupt, 2 external data, 3 compression
@@ -46,7 +46,7 @@ enum QCOW2 {
             let headerLength = header.be(UInt32.self, 100)
             let compressionType = headerLength > 104 ? header[header.startIndex + 104] : 0
             guard incompatible & ~UInt64(1 << 3) == 0, compressionType == 0 else {
-                throw PoCError("This qcow2 image uses features that are not supported")
+                throw TopworkError("This qcow2 image uses features that are not supported")
             }
         }
 
@@ -94,7 +94,7 @@ enum QCOW2 {
                             nil, COMPRESSION_ZLIB)
                     }
                     guard decoded == clusterSize else {
-                        throw PoCError(
+                        throw TopworkError(
                             "Could not decompress a cluster of \(source.lastPathComponent)")
                     }
                     data = Data(cluster)

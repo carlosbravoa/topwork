@@ -1195,6 +1195,8 @@ final class LinuxApps {
     var onUSB: (([String]) -> Void)?
     /// Test aid: `pointer <x> <y>` moves the pointer of the desktop window; fractions of the view.
     var onPointerTest: ((Double, Double) -> Void)?
+    var onClickTest: ((Double, Double) -> Void)?
+    var onDesktopSize: ((Double, Double) -> Void)?
 
     init(instance: Instance, vm: VZVirtualMachine, readResource: LinuxAppSession.ResourceReader?) {
         self.instance = instance
@@ -1702,6 +1704,12 @@ final class LinuxApps {
                 onHideDesktop?()
             } else if words.count == 3, words[0] == "pointer", let x = Double(words[1]), let y = Double(words[2]) {
                 onPointerTest?(x, y)
+            } else if words.count == 3, words[0] == "click", let x = Double(words[1]), let y = Double(words[2]) {
+                // Test aid: a click at a place of the desktop window, given as fractions.
+                onClickTest?(x, y)
+            } else if words.count == 3, words[0] == "desktopsize", let w = Double(words[1]), let h = Double(words[2]) {
+                // Test aid: gives the desktop window a content size in points.
+                onDesktopSize?(w, h)
             } else if words.count == 2, words[0] == "auth-answer" {
                 // Test aid: answers the authorisation dialogue with the content of a file.
                 let password = (try? String(contentsOfFile: words[1], encoding: .utf8))?

@@ -923,6 +923,15 @@ are untested.
   (`USBPassthrough.add`): the assignment is the user's request. The USB menu of the
   virtual machine detaches and attaches it. With no device the menu names the step in
   the menu bar.
+- **Isochronous endpoints.** `VZUSBPassthroughDevice(configuration:)` fails with
+  `VZErrorDomain` -6 and the debug description "A USB passthrough device with isochronous
+  endpoints is not supported." Seen on 2026-12-09 with an 8BitDo Ultimate Wired Controller
+  for Xbox (2dc8:2015, vendor class 255, one isochronous endpoint pair on interface 1).
+  Webcams and USB audio devices have such endpoints too. The dialogue states the reason;
+  the log has the error with its user info and both descriptors in hexadecimal.
+- **Device assigned before the start.** It is attached when the virtual machine reaches
+  the running state (`attachWhenRunning`). Scripted requests (`usb <name>`) show no
+  dialogue.
 - **Application in the Dock.** `AAUSBAccessoryManager.h` states that the manager is to be
   used only from an application that appears in the Dock. The listener is therefore
   registered at the start in Full-desktop mode, or at the switch to it
@@ -1622,6 +1631,8 @@ Requests are passed with `--apps <vm> …` or written to the request files (sect
 
 | Verb | Effect |
 | --- | --- |
+| `click <x> <y>` | A click in the desktop window at fractions of the view, with the pointer correction |
+| `desktopsize <w> <h>` | Gives the desktop window a content size in points |
 | `list` | Prints the installed programs: name, tab, command |
 | `run <scale> <command>`, `rungpu <scale> <command>` | Opens a program on the CPU or GPU path; scale 2 for a Retina screen |
 | `open <command>` | Opens a program; starts a stopped machine |

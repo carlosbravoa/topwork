@@ -89,7 +89,12 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         // macOS offers a device after the user chose "Use with Topwork VM" in the menu
         // bar item Virtual Machine Accessories. That choice is the request to use the
         // device in Ubuntu, so it is attached at once; the USB menu detaches it.
-        if vm.state == .running { toggle(accessory.registryID) }
+        // A device that is assigned before the start is attached when the virtual machine runs.
+        if vm.state == .running {
+            toggle(accessory.registryID)
+        } else {
+            attachWhenRunning(accessory.registryID, attempts: 30)
+        }
     }
 
     // MARK: VZUSBControllerDelegate
@@ -131,14 +136,44 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
             }
         } catch {
             log("USB: “\(entry.name)” could not be captured: \(error.localizedDescription)")
+            let detail = error as NSError
+            let descriptor = entry.accessory.deviceDescriptorData.map { String(format: "%02x", $0) }.joined()
+            let configuration = entry.accessory.configurationDescriptorData?.map { String(format: "%02x", $0) }.joined()
+            log("USB: error \(detail.domain) \(detail.code) \(detail.userInfo); device descriptor \(descriptor); "
+                + "configuration descriptor \(configuration ?? "none")")
             report("“\(entry.name)” could not be attached.", error)
         }
     }
 
+    private func attachWhenRunning(_ id: UInt64, attempts: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, let entry = self.entries[id], entry.device == nil else { return }
+            if self.vm.state == .running {
+                self.toggle(id)
+            } else if attempts > 0, self.vm.state == .starting || self.vm.state == .stopped {
+                self.attachWhenRunning(id, attempts: attempts - 1)
+            }
+        }
+    }
+
+    /// Scripted requests report in the log only: a dialogue would wait for a person.
+    private var scripted = false
+
     private func report(_ text: String, _ error: Error) {
+        guard !scripted else { return }
         let alert = NSAlert()
         alert.messageText = text
-        alert.informativeText = error.localizedDescription
+        // The reason is in the debug description of the framework's error, for example
+        // "A USB passthrough device with isochronous endpoints is not supported."
+        let reason = (error as NSError).userInfo[NSDebugDescriptionErrorKey] as? String
+        if let reason, reason.localizedCaseInsensitiveContains("isochronous") {
+            alert.informativeText = "macOS does not pass this kind of device to a virtual machine: it "
+                + "transfers data in real time (isochronous endpoints), as webcams, audio devices and "
+                + "some game controllers do. The device remains assigned to Topwork VM; assign it to "
+                + "this Mac again in Virtual Machine Accessories in the menu bar."
+        } else {
+            alert.informativeText = reason ?? error.localizedDescription
+        }
         alert.runModal()
     }
 
@@ -182,7 +217,9 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
                 }
                 log("USB: \(self.entries.count) device(s)")
             } else if let match = self.entries.first(where: { $0.value.name.lowercased().contains(wanted) }) {
+                self.scripted = true
                 self.toggle(match.key)
+                self.scripted = false
             } else {
                 log("USB: no device named “\(wanted)”")
             }

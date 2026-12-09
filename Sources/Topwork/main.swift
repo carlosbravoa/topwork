@@ -181,6 +181,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     apps.onShowDesktop = { [weak self] in self?.showDesktop() }
                     apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
                     apps.onPointerTest = { [weak self] x, y in self?.vmWindow.testPointer(x, y) }
+                    apps.onClickTest = { [weak self] x, y in self?.vmWindow.testClick(x, y) }
+                    apps.onDesktopSize = { [weak self] w, h in
+                        self?.vmWindow.window.setContentSize(NSSize(width: w, height: h))
+                    }
                     apps.onUSB = { [weak self] words in
                         if #available(macOS 27.0, *) {
                             (self?.vmWindow.usb as? USBPassthrough)?.script(words)

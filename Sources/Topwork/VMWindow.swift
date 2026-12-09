@@ -234,6 +234,33 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
             pressure: isMove ? 0 : event.pressure) ?? event
     }
 
+    /// Test aid: a click at a place in the view, given as fractions from the top left, sent
+    /// as the events of a real click are: through the application, so that the pointer
+    /// correction applies.
+    func testClick(_ x: Double, _ y: Double) {
+        let bounds = vmView.bounds
+        let inView = NSPoint(
+            x: bounds.width * x, y: vmView.isFlipped ? bounds.height * y : bounds.height * (1 - y))
+        let location = vmView.convert(inView, to: nil)
+        for (kind, delay) in [(NSEvent.EventType.mouseMoved, 0.0), (.leftMouseDown, 0.3), (.leftMouseUp, 0.4)] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, let event = NSEvent.mouseEvent(
+                    with: kind, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: self.window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: kind == .mouseMoved ? 0 : 1,
+                    pressure: kind == .leftMouseDown ? 1 : 0)
+                else { return }
+                let corrected = self.correctedForFrameworkDisplay(event)
+                switch kind {
+                case .leftMouseDown: self.vmView.mouseDown(with: corrected)
+                case .leftMouseUp: self.vmView.mouseUp(with: corrected)
+                default: self.vmView.mouseMoved(with: corrected)
+                }
+            }
+        }
+        log("Click test: \(x),\(y) of the view \(bounds.size)")
+    }
+
     /// Test aid: a pointer movement to a place in the view, given as fractions from the top
     /// left, as if the mouse had moved there. The place the guest then draws its pointer
     /// at is logged.

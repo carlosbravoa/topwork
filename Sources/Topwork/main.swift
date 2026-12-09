@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
         vmWindow = VMWindow(title: "\(instanceName) — Ubuntu")
+        if !programsOnly { NSApp.applicationIconImage = Self.desktopDockIcon }
         usbMenuDelegate.window = vmWindow
         vmWindow.onStopped = { [weak self] in
             guard let self else { return }
@@ -269,10 +270,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func showDesktop() {
         programsOnly = false
         NSApp.setActivationPolicy(.regular)
+        NSApp.applicationIconImage = Self.desktopDockIcon
         vmWindow.show()
         NSApp.activate(ignoringOtherApps: true)
         noteDesktop()
     }
+
+    /// The icon of Topwork with a display mark, so that a virtual machine's desktop and the
+    /// manager differ in the Dock.
+    private static let desktopDockIcon: NSImage = {
+        let base = NSApp.applicationIconImage ?? NSImage()
+        let size = NSSize(width: 512, height: 512)
+        return NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            let badge = NSRect(x: 286, y: 30, width: 196, height: 196)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: badge).fill()
+            NSColor(white: 0, alpha: 0.2).setStroke()
+            let ring = NSBezierPath(ovalIn: badge.insetBy(dx: 2, dy: 2))
+            ring.lineWidth = 4
+            ring.stroke()
+            let configuration = NSImage.SymbolConfiguration(pointSize: 100, weight: .semibold)
+                .applying(.init(paletteColors: [.darkGray]))
+            if let symbol = NSImage(systemSymbolName: "display", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration)
+            {
+                let fitted = min(128 / symbol.size.width, 112 / symbol.size.height)
+                let drawn = NSSize(width: symbol.size.width * fitted, height: symbol.size.height * fitted)
+                symbol.draw(in: NSRect(
+                    x: badge.midX - drawn.width / 2, y: badge.midY - drawn.height / 2,
+                    width: drawn.width, height: drawn.height))
+            }
+            return true
+        }
+    }()
 
     private func hideDesktop() {
         guard vmWindow.isRunning else { return }
@@ -303,11 +334,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// A click on the Dock icon, or the manager's Show Window, with no window on screen:
     /// the desktop's window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows {
-            log("Reopened with no window on screen: showing the desktop")
-            showDesktop()
-        }
-        return true
+        // The Dock icon of this process stands for the desktop: a click brings the desktop's
+        // window forward, also when windows of Linux programs are open.
+        if !hasVisibleWindows { log("Reopened with no window on screen: showing the desktop") }
+        showDesktop()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -83,6 +83,14 @@ write_files:
 
 runcmd:
   - mkdir -p /mnt/host
+  # Scrolling in the desktop follows the direction set on the Mac when the virtual machine
+  # was created ("Natural scrolling" in System Settings). A default: Ubuntu's Settings
+  # change it for the user.
+  - |
+    mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+    [ -e /etc/dconf/profile/user ] || printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+    printf '[org/gnome/desktop/peripherals/mouse]\nnatural-scroll=@@NATURAL_SCROLL@@\n[org/gnome/desktop/peripherals/touchpad]\nnatural-scroll=@@NATURAL_SCROLL@@\n' > /etc/dconf/db/local.d/00-topwork
+    dconf update || true
   - grep -q '^hostshare ' /etc/fstab || echo 'hostshare /mnt/host virtiofs rw,nofail 0 0' >> /etc/fstab
   # The desktop hands the network to NetworkManager. systemd-networkd then manages no link and
   # its wait-online unit holds every boot for two minutes until it times out.

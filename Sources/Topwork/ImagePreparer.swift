@@ -251,6 +251,7 @@ struct ImagePreparer {
             .replacingOccurrences(
                 of: "@@GPU_ACCELERATION@@", with: instance.settings.gpuAcceleration ? "1" : "0")
             .replacingOccurrences(of: "@@VULKAN@@", with: instance.settings.vulkan ? "1" : "0")
+            .replacingOccurrences(of: "@@NATURAL_SCROLL@@", with: Self.macScrollsNaturally ? "true" : "false")
             .replacingOccurrences(
                 of: "@@SCALE_HELPER_B64@@", with: try base64("topwork-scale.py"))
             .replacingOccurrences(
@@ -311,6 +312,11 @@ struct ImagePreparer {
             if let text = try? String(contentsOf: url, encoding: .utf8) { return text }
         }
         throw TopworkError("\(path) is missing from the app bundle. Run `make build`.")
+    }
+
+    /// "Natural scrolling" of the Mac; on unless the user turned it off.
+    private static var macScrollsNaturally: Bool {
+        UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
     }
 
     private func programsBase64(_ name: String) throws -> String {

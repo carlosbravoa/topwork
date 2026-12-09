@@ -312,7 +312,11 @@ final class VMWindow: NSObject, NSWindowDelegate, NSDraggingDestination, VZVirtu
         self.vm = vm
         vmView.virtualMachine = vm
         if #available(macOS 27.0, *), !vm.usbControllers.isEmpty {
-            usb = USBPassthrough(vm: vm)
+            let passthrough = USBPassthrough(vm: vm)
+            usb = passthrough
+            // From the start, not from the first use of the menu: macOS offers a device to
+            // the apps that listen when it is connected.
+            passthrough.start()
         }
 
         setStatus("Starting the virtual machine…")

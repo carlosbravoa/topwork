@@ -260,12 +260,12 @@ final class ManagerModel: ObservableObject {
         }
     }
 
-    func start(_ name: String) {
+    func start(_ name: String, programsOnly: Bool = false) {
         attempt {
             if let item = items.first(where: { $0.id == name }) {
                 try InstanceStore.growDiskIfNeeded(item.instance)
             }
-            try VMLauncher.start(name)
+            try VMLauncher.start(name, programsOnly: programsOnly)
         }
     }
 
@@ -440,6 +440,11 @@ private struct VMDetail: View {
                         Button(item.desktopShown ? "Hide Desktop" : "Show Desktop") { model.toggleDesktop(name) }
                         Button("Shut Down") { model.shutDown(name) }
                     } else {
+                        if settings.customGPUIsMainDisplay {
+                            // For the programs in Mac windows only; the desktop is shown later
+                            // with Show Desktop.
+                            Button("Start Without Desktop") { model.start(name, programsOnly: true) }
+                        }
                         Button("Start") { model.start(name) }
                             .buttonStyle(.borderedProminent)
                     }

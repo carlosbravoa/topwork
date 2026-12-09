@@ -352,6 +352,19 @@ the new mode. Verified: 2560x1600 to 2000x1400 with the scale kept at 2, on both
   never drawn into. The surfaces are tagged sRGB.
 - The guest pointer is a separate layer above the frame (`GuestDisplayLayers`), placed from
   the cursor commands. A pointer movement costs no frame.
+- **Pointer position after a resize.** The framework's view maps the pointer onto the
+  framework display, fitted into the view with the proportions that display started with
+  (`VMConfig.initialDisplaySize`, 16:10); the size the framework reports follows the view,
+  the mapping does not, because the guest ignores that display. After a resize to other
+  proportions Ubuntu's pointer was drawn away from the Mac's (at 1000x700, a request for
+  25% of the height arrived at 21%). `VMWindow.installPointerCorrection` replaces pointer
+  events by events at the matching place inside the fitted rectangle. Verified with the
+  request `pointer <x> <y>` at 1280x800, 1000x700 and 1440x817: the guest pointer is within
+  1% of the requested place (the rest is the hot spot). Unverified: with the real mouse,
+  including drags.
+- **Dock icon.** The VM helper shows the icon of Topwork with a display mark while the
+  desktop is shown. A click on it brings the desktop window forward, also when Linux
+  program windows are open.
 - The 2D mode delivers frames as pixels and is unchanged by this path.
 - Measured on the GNOME desktop of `check2604` at 2560x1600, glmark2 `shading` in a window
   at 60 frames/s: the VM helper used 36% of a processor, against 71% with the former
@@ -763,11 +776,27 @@ framework of macOS 27.
   runs of 4 to 5 s. On 26.04 only the presence of the capture device was checked.
 - Unverified: that recorded audio is intelligible; playback by ear after the switch to the
   "Pro Audio" profile.
-- PipeWire logged a few `snd_pcm_avail after recover: Broken pipe` underruns. Apple's
-  hypervisor is not recognised as a virtual machine by PipeWire (`systemd-detect-virt`
-  reports `apple`, no `cpu.vm.name`), so its VM defaults (larger headroom) are not applied.
-  A rule that sets them by hand had no effect and is absent from the repository. This is
-  the starting point if audio crackles.
+- **Device groups and buffers** (`guest/programs/install-audio.sh`, delivered with
+  program support, so that existing virtual machines receive it through the update).
+  The "Pro Audio" profile places playback and capture in one group. The capture device
+  then ran whenever sound was played and was the clock of the group (higher
+  `priority.driver`). Effect: about 10 dropouts per second on playback
+  (`snd_pcm_avail after recover: Broken pipe` in the journal, `ERR` in `pw-top`), heard as
+  broken sound; video that follows the audio clock stuttered, and a YouTube video in
+  Firefox ran at 4 to 13 frames/s. The rules give each device its own `node.group`, give
+  playback the higher `priority.driver`, and set `api.alsa.period-size` 1024 and
+  `api.alsa.headroom` 2048, the values PipeWire applies in virtual machines (Apple's
+  hypervisor is not recognised as one: `systemd-detect-virt` reports `apple`).
+- Measured on 2026-12-09 with a 12 s tone (`pw-play`), `ERR` after 10 s:
+
+  | Release | Before (output / input) | After |
+  | --- | --- | --- |
+  | 26.04 | 101 / 227 | 0 / device suspended |
+  | 24.04 | 8 / 241 | 0 / 0 |
+
+  Playback and recording at the same time on 26.04: 0 errors on both. A YouTube video in
+  Firefox then ran at a steady 30 frames/s. Unverified: by ear, and a long video (YouTube
+  ended the scripted test with its own error page in a fresh profile).
 
 ### Port forwarding
 
@@ -829,6 +858,14 @@ a person at the Mac.
 - **Bundle identifiers.** The profile is valid for one identifier, and the process that
   attaches devices is the VM helper. The helper is therefore `cl.brv.topwork`, the manager
   `cl.brv.topwork.manager`, and launchers `cl.brv.topwork.launcher.<vm>-<program>`.
+- **Assignment of devices by macOS.** The AccessoryAccess framework presents its own
+  interface (`Virtual Machine Accessories.app` inside the framework; its texts include
+  "Use with …" and "… assigned to this Mac") and requires an application that appears in
+  the Dock. In Carlos's test on 2026-12-09 a USB stick that the Mac had mounted was not
+  offered: the listener, registered with empty criteria ("any accessory"), received 0
+  devices. The listener is now registered when the virtual machine starts instead of at
+  the first use of the menu. Unverified: that a device connected after the start is
+  offered; whether a device already in use by the Mac can be assigned.
 - **Build.** With a profile and a Developer ID, the profile is embedded in the helper
   (`Contents/embedded.provisionprofile`) and the helper is signed with
   `Resources/entitlements-usb.plist`. Without a profile the helper is signed with
@@ -1000,6 +1037,19 @@ matches an Ubuntu session.
   an entry stored by one program was read by another, with a desktop session logged in and
   without, with no password prompt; Text Editor opened in 2 s. On 24.04 the check of the
   regression suite passed.
+- **Authorisation requests (polkit).** The prompt belongs to the desktop session. In
+  programs mode a request (for example a snap installation from App Center, or
+  `snap install` without `sudo`) was refused with "no agent is available", or the prompt
+  waited on the hidden desktop. `install-base.sh` installs
+  `/etc/polkit-1/rules.d/49-topwork-programs.rules`: for members of the `sudo` group the
+  answer is yes while the login screen is stopped or the guest agent has marked the
+  desktop as hidden (`/run/topwork-agent/programs-only`, written on `desktop off`). The
+  account has `sudo` without a password (cloud image default), so the rule grants nothing
+  new. With the desktop shown, Ubuntu prompts as usual. Verified on 26.04: `snap install
+  hello` from a program with the desktop hidden. Unverified: the Install button of App
+  Center.
+- **Program names.** The list shows the name of the desktop entry: the snap `snap-store`
+  is listed as "App Center".
 - **Notifications.** `guest/programs/programs-notify.py` runs on each session bus that the
   programs use. Where `org.freedesktop.Notifications` has no owner (the private bus of a
   program) it is the service; where a desktop owns it (the bus of the user with GNOME

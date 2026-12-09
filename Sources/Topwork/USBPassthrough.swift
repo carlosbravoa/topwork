@@ -129,6 +129,10 @@ final class USBPassthrough: NSObject, AAUSBAccessoryListener, VZUSBController.De
         menu.removeAllItems()
         if entries.isEmpty {
             menu.addItem(withTitle: "No USB devices", action: nil, keyEquivalent: "")
+            // macOS decides which devices an app is offered, and asks when a device is
+            // connected while the app listens.
+            menu.addItem(
+                withTitle: "Connect the device while the virtual machine runs", action: nil, keyEquivalent: "")
             return
         }
         for (id, entry) in entries.sorted(by: { $0.value.name < $1.value.name }) {

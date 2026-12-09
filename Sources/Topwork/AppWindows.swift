@@ -1646,6 +1646,13 @@ final class LinuxApps {
             } else if words.first == "list" {
                 listPrograms()
             } else if words.first == "dump" {
+                // The Dock icon of this process, as a picture.
+                if let icon = NSApp.applicationIconImage,
+                    let cg = icon.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                    let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+                {
+                    try? png.write(to: instance.directory.appendingPathComponent("dock-icon.png"))
+                }
                 for window in NSApp.windows {
                     log("Apps: window on the Mac: \(type(of: window)) “\(window.title)” \(window.frame) visible \(window.isVisible)"
                         + " key \(window.isKeyWindow) responder \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")"

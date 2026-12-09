@@ -47,7 +47,7 @@ are running. The functions of the manager are listed below.
 | Function | Description |
 | --- | --- |
 | New (+) | Name, Ubuntu release, password, CPUs, memory, disk size, Retina display, GPU acceleration, Vulkan and an optional shared folder are selected. |
-| Start, Shut Down | A shutdown is requested from Ubuntu. If Ubuntu has not stopped after 90 seconds, the virtual machine is stopped by force. |
+| Start, Start Without Desktop, Shut Down | Start Without Desktop starts the virtual machine for its programs only. A shutdown is requested from Ubuntu. If Ubuntu has not stopped after 90 seconds, the virtual machine is stopped by force. |
 | Show Desktop, Hide Desktop | The desktop window of a running virtual machine is shown or hidden. With the desktop hidden, the virtual machine remains available for Linux programs. |
 | Programs | The Linux programs of the virtual machine are listed and opened. See [Linux programs as Mac windows](#linux-programs-as-mac-windows). |
 | Resources | CPUs, memory and disk size. Changes are applied at the next start. The disk can only be enlarged. |
@@ -103,6 +103,10 @@ acceleration and macOS 27.
 - **Clipboard and notifications.** Text can be copied between Mac and Linux programs.
   Notifications of Linux programs are shown as Mac notifications after notifications are
   allowed for Topwork in System Settings.
+- **Administrator requests.** While the desktop is not shown, requests of Linux programs
+  for administrator rights (for example an installation from App Center) are granted to
+  the Ubuntu user without a password prompt. The Ubuntu user has `sudo` without a password
+  in any case. With the desktop shown, Ubuntu prompts as usual.
 - **Passwords.** A keyring is available to Linux programs for stored passwords. It is
   unlocked without a password prompt and is separate from the keyring of the desktop
   session. Its content is protected by the file permissions of the Ubuntu user.

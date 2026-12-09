@@ -191,6 +191,38 @@ def runs_a_snap(command):
 
 
 SNAP_SHIMS = os.path.join(RUNTIME, "topwork-apps-snapbin")
+# A data folder to put first in XDG_DATA_DIRS: the launchers of snaps, with the wrappers as
+# their commands. A link opened from a program (xdg-open, the desktop portal) starts the
+# browser from its launcher, whose command is an absolute path that PATH does not change.
+SNAP_DATA = os.path.join(RUNTIME, "topwork-apps-snapdata")
+SNAP_LAUNCHERS = "/var/lib/snapd/desktop/applications"
+
+
+def snap_launchers():
+    folder = os.path.join(SNAP_DATA, "applications")
+    os.makedirs(folder, exist_ok=True)
+    try:
+        wanted = [name for name in os.listdir(SNAP_LAUNCHERS) if name.endswith(".desktop")]
+    except OSError:
+        wanted = []
+    for name in os.listdir(folder):
+        if name not in wanted:
+            os.unlink(os.path.join(folder, name))
+    for name in wanted:
+        try:
+            with open(os.path.join(SNAP_LAUNCHERS, name)) as file:
+                text = file.read().replace("/snap/bin/", SNAP_SHIMS + "/")
+            path = os.path.join(folder, name)
+            try:
+                with open(path) as file:
+                    if file.read() == text:
+                        continue
+            except OSError:
+                pass
+            with open(path, "w") as file:
+                file.write(text)
+        except OSError:
+            continue
 
 
 def snap_shims():
@@ -224,6 +256,7 @@ def snap_shims():
         with open(path, "w") as file:
             file.write(text)
         os.chmod(path, 0o755)
+    snap_launchers()
     return SNAP_SHIMS
 
 
@@ -585,6 +618,8 @@ def serve(connection, number):
             shims = snap_shims()
             if shims:
                 environment["PATH"] = shims + ":" + environment.get("PATH", "/usr/bin:/bin")
+                environment["XDG_DATA_DIRS"] = (
+                    SNAP_DATA + ":" + environment.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share"))
             bus_environment = dict(
                 environment, WAYLAND_DISPLAY=socket_name, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
             bus_environment.pop("DISPLAY", None)

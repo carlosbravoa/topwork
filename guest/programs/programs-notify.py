@@ -36,6 +36,16 @@ INTERFACE = """
 </interface></node>
 """
 
+# What GTK programs and the desktop portal use when it is there (GNOME answers to it).
+GTK_INTERFACE = """
+<node><interface name="org.gtk.Notifications">
+  <method name="AddNotification">
+    <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/>
+  </method>
+  <method name="RemoveNotification"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+</interface></node>
+"""
+
 
 last = [None, 0.0]
 
@@ -80,6 +90,16 @@ def serve():
         node = Gio.DBusNodeInfo.new_for_xml(INTERFACE)
         connection.register_object("/org/freedesktop/Notifications", node.interfaces[0], called, None, None)
 
+    def gtk_called(connection, sender, path, interface, method, parameters, invocation):
+        if method == "AddNotification":
+            app, _, fields = parameters.unpack()
+            forward(app, str(fields.get("title", "")), str(fields.get("body", "")))
+        invocation.return_value(None)
+
+    def gtk_connected(connection, name):
+        node = Gio.DBusNodeInfo.new_for_xml(GTK_INTERFACE)
+        connection.register_object("/org/gtk/Notifications", node.interfaces[0], gtk_called, None, None)
+
     def acquired(connection, name):
         owned[0] = True
         print("notifications: answering as the service", flush=True)
@@ -90,6 +110,9 @@ def serve():
     Gio.bus_own_name(
         Gio.BusType.SESSION, "org.freedesktop.Notifications", Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
         connected, acquired, lost)
+    Gio.bus_own_name(
+        Gio.BusType.SESSION, "org.gtk.Notifications", Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+        gtk_connected, None, None)
     loop.run()
     return owned[0]
 

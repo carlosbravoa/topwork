@@ -1037,17 +1037,52 @@ matches an Ubuntu session.
   an entry stored by one program was read by another, with a desktop session logged in and
   without, with no password prompt; Text Editor opened in 2 s. On 24.04 the check of the
   regression suite passed.
-- **Authorisation requests (polkit).** The prompt belongs to the desktop session. In
-  programs mode a request (for example a snap installation from App Center, or
-  `snap install` without `sudo`) was refused with "no agent is available", or the prompt
-  waited on the hidden desktop. `install-base.sh` installs
-  `/etc/polkit-1/rules.d/49-topwork-programs.rules`: for members of the `sudo` group the
-  answer is yes while the login screen is stopped or the guest agent has marked the
-  desktop as hidden (`/run/topwork-agent/programs-only`, written on `desktop off`). The
-  account has `sudo` without a password (cloud image default), so the rule grants nothing
-  new. With the desktop shown, Ubuntu prompts as usual. Verified on 26.04: `snap install
-  hello` from a program with the desktop hidden. Unverified: the Install button of App
-  Center.
+- **Authorisation requests (polkit).** polkit sends the request of a process outside a
+  login session to the authentication agent of the user's display session. Programs
+  opened as Mac windows run outside a login session, and without a desktop login there is
+  no display session and no agent ("no agent is available"); with one, the prompt appeared
+  on the hidden desktop. `install-auth.sh` installs a PAM service
+  (`/etc/pam.d/topwork-apps`, `pam_systemd.so class=user type=wayland`) and the unit
+  `topwork-apps-session@<user>.service`, which holds a graphical session without a seat
+  open. That session is the user's display session, also beside a GNOME login (verified on
+  26.04: `Display=c1` with `gdm-autologin` logged in on `seat0`). `programs-auth.py`,
+  started by the runner, registers for it as the agent
+  (`org.freedesktop.PolicyKit1.AuthenticationAgent` on the system bus) and sends each
+  request as an `auth` event to the app. `AuthPrompt.swift` shows a dialogue; the password
+  returns through the runner's `auth` request and is checked by polkit's own helper
+  (`PolkitAgent.Session`). A rejected password is asked for again, three times at most.
+  Requests that wait are sent again to an app that connects later. Programs inside the
+  desktop session are prompted by GNOME. The interface is implemented with Gio:
+  `PolkitAgent.Listener` through pygobject accepted the password and polkit still logged
+  "FAILED to authenticate". The session is found by its PAM service, because the columns
+  of `loginctl list-sessions` differ between systemd 255 and 259. The earlier rule
+  `/etc/polkit-1/rules.d/49-topwork-programs.rules` is removed by `install-auth.sh`.
+  Verified by script on 26.04 and 24.04 (`pkcheck -u` from a program): right password,
+  wrong password then right password, cancel; on 26.04 also `snap install hello`.
+  Unverified: the Install button of App Center.
+- **Other services of the GNOME session.** Audit of 2026-12-09 on 26.04, in a virtual
+  machine without a desktop login, with a probe program opened as a Mac window. Each
+  program has a private session bus, on which `xdg-desktop-portal` and its GNOME and GTK
+  back ends are started on demand.
+
+  | Service | Result |
+  | --- | --- |
+  | Notifications (`org.freedesktop.Notifications`) | Shown on the Mac. |
+  | Notifications of the portal and of GTK (`org.gtk.Notifications`) | Were dropped; `programs-notify.py` now answers to this name as well. |
+  | Keyring (`org.freedesktop.secrets`) | Stand-in of Topwork, see above. |
+  | Authorisation (polkit) | Dialogue on the Mac, see above. |
+  | File chooser and print dialogue of the portal | Shown as Mac windows. |
+  | Opening a link (`xdg-open`, portal `OpenURI`) | Failed for a snap browser ("cannot track application process"): the launcher's command is an absolute path, which the wrappers in `PATH` do not cover. The runner now writes copies of the snap launchers with the wrappers as commands and puts their folder first in `XDG_DATA_DIRS`. Firefox then opens as a Mac window. |
+  | Settings of the portal (colour scheme) | Answered. |
+  | Background permission | Granted without a dialogue. |
+  | Camera, screenshot, screen sharing | Refused at once (responses 1, 2, 2): the dialogues and the capture belong to GNOME Shell. The virtual machine has no camera. |
+  | Location | Refused: location services are off. |
+  | Inhibit (keep awake) | Refused (response 2); no effect on the Mac. |
+  | Passwords for network shares and encrypted disks | Not tested. GTK shows its own dialogue when GNOME Shell is absent. |
+  | Secrets of network connections (VPN, Wi-Fi) | Not applicable to the network device of the virtual machine; a VPN configured in Ubuntu has no agent for its password in programs mode. |
+  | "Not responding" dialogue | Absent: it belongs to GNOME Shell. A program that hangs is closed from its window or with the hang handling of Topwork. |
+  | `gvfs` FUSE mount (`/run/user/<uid>/gvfs`) | `fusermount3` is refused on the private bus; network locations are reachable through GIO only. |
+
 - **Program names.** The list shows the name of the desktop entry: the snap `snap-store`
   is listed as "App Center".
 - **Notifications.** `guest/programs/programs-notify.py` runs on each session bus that the

@@ -114,7 +114,7 @@ struct ImagePreparer {
     static let baseImageRefreshDays = 30
 
     /// The number goes up when what the base image holds changes. 2: program support. 3: keyring stand-in, no crash-dump reservation, compressed swap.
-    static let baseVersion = 3
+    static let baseVersion = 4
 
     /// The cloud image with the desktop installed and nothing personal on it. Installing
     /// takes 10 minutes or more, so it is done once per Ubuntu release and kept; every new

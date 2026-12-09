@@ -103,10 +103,14 @@ acceleration and macOS 27.
 - **Clipboard and notifications.** Text can be copied between Mac and Linux programs.
   Notifications of Linux programs are shown as Mac notifications after notifications are
   allowed for Topwork in System Settings.
-- **Administrator requests.** While the desktop is not shown, requests of Linux programs
-  for administrator rights (for example an installation from App Center) are granted to
-  the Ubuntu user without a password prompt. The Ubuntu user has `sudo` without a password
-  in any case. With the desktop shown, Ubuntu prompts as usual.
+- **Administrator requests.** A request of a Linux program for administrator rights (for
+  example an installation from App Center) is shown as a dialogue on the Mac. The dialogue
+  asks for the password of the Ubuntu user, which Ubuntu checks. Programs inside the
+  desktop window are prompted by Ubuntu as usual.
+- **Links, files and printing.** A link opened in a Linux program opens in the browser of
+  Ubuntu as a Mac window. The dialogues of Ubuntu for opening and saving files and for
+  printing are shown as Mac windows. Requests for the camera, a screenshot, screen sharing
+  and the location are refused in Linux programs opened as Mac windows.
 - **Passwords.** A keyring is available to Linux programs for stored passwords. It is
   unlocked without a password prompt and is separate from the keyring of the desktop
   session. Its content is protected by the file permissions of the Ubuntu user.

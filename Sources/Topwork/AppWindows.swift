@@ -1362,6 +1362,30 @@ final class LinuxApps {
         }
     }
 
+    /// Gives Ubuntu the time zone of the Mac: the clocks agree in UTC, and a new virtual
+    /// machine has the zone UTC. Sent when the list of programs is fetched and when the
+    /// zone of the Mac changes.
+    func sendTimeZone() {
+        if zoneObserver == nil {
+            zoneObserver = NotificationCenter.default.addObserver(
+                forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main
+            ) { [weak self] _ in self?.sendTimeZone() }
+        }
+        let zone = TimeZone.current.identifier
+        guard zone != sentZone else { return }
+        ask("zone \(zone)") { [weak self] answer in
+            let text = answer.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            guard text.hasPrefix("zone set") || text.hasPrefix("zone same") else {
+                if !text.isEmpty { log("Apps: time zone \(zone) not set in Ubuntu (\(text))") }
+                return
+            }
+            self?.sentZone = zone
+            if text.hasPrefix("zone set") { log("Apps: time zone of Ubuntu set to \(zone)") }
+        }
+    }
+    private var sentZone: String?
+    private var zoneObserver: NSObjectProtocol?
+
     /// Fetches the list of programs and their icons from the guest into the cache.
     func refreshPrograms(patience: TimeInterval = 0) {
         let directory = Self.cacheURL(instance)
@@ -1370,6 +1394,7 @@ final class LinuxApps {
                 let text = String(data: answer, encoding: .utf8)
             else { return }
             try? "".write(to: self.instance.readyURL, atomically: true, encoding: .utf8)
+            self.sendTimeZone()
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             var lines: [String] = []
             var icons: [(name: String, file: String)] = []

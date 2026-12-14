@@ -1625,6 +1625,14 @@ command-line switches, request verbs, signals and environment variables.
 | `--snapshot <manager\|new\|instance name> <png>` | Renders a view of the manager to a picture |
 | `--convert-qcow2 <image> <raw>` | Runs the image converter |
 
+### Time zone
+
+The time zone of the Mac (`TimeZone.current.identifier`) is sent to the runner with the
+request `zone <name>` when the list of programs is fetched and at
+`NSSystemTimeZoneDidChange`. The runner checks the name against `/usr/share/zoneinfo` and
+runs `sudo -n timedatectl set-timezone`. A new virtual machine has the zone UTC. Virtual
+machines without program support keep UTC.
+
 ### Pointer picture of the desktop
 
 The cursor commands of virtio-gpu (`UPDATE_CURSOR`, `MOVE_CURSOR`) carry the position of

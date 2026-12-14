@@ -12,6 +12,7 @@ host and wdcomp talk directly: frames one way, input the other.
 import json
 import os
 import hashlib
+import re
 import shlex
 import shutil
 import socket
@@ -615,6 +616,23 @@ def watch_programs():
                     pass
 
 
+def set_time_zone(name):
+    """Gives Ubuntu the time zone of the Mac, so that both clocks show the same time."""
+    if not re.fullmatch(r"[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+){0,2}", name) or not os.path.exists(
+            os.path.join("/usr/share/zoneinfo", name)):
+        return "zone unknown"
+    try:
+        current = os.path.realpath("/etc/localtime").replace("/usr/share/zoneinfo/", "")
+        if current == name:
+            return "zone same"
+        done = subprocess.run(
+            ["sudo", "-n", "timedatectl", "set-timezone", name], capture_output=True, text=True, timeout=15)
+        print(f"time zone {name}: {done.returncode} {done.stderr.strip()}", flush=True)
+        return "zone set" if done.returncode == 0 else "zone error"
+    except Exception as error:
+        return f"zone error {error}"
+
+
 def serve(connection, number):
     try:
         request = read_line(connection)
@@ -633,6 +651,9 @@ def serve(connection, number):
             return
         if request == "version":
             connection.sendall(support_version().encode())
+            return
+        if request.startswith("zone "):
+            connection.sendall(set_time_zone(request[5:].strip()).encode())
             return
         if request.startswith("update "):
             connection.sendall(update_support(connection, request).encode())

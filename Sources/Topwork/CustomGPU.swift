@@ -1008,7 +1008,17 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
     /// The pointer goes to the window on its own: moving it costs no frame.
     private func presentPointer() {
         let image = cursor.image
-        let x = cursor.x - cursor.hotX, y = cursor.y - cursor.hotY
+        if ProcessInfo.processInfo.environment["TOPWORK_POINTER_DEBUG"] != nil {
+            log("Custom GPU: cursor at \(cursor.x),\(cursor.y) hot \(cursor.hotX),\(cursor.hotY) resource \(cursor.resource)")
+            if let image, let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("topwork-cursor-\(cursor.resource).png"))
+            }
+        }
+        // The position is that of the picture's top-left corner (the cursor plane of the
+        // guest's driver). The hot spot is information for a host that draws its own
+        // pointer; subtracting it placed pictures with a large hot spot (text cursor,
+        // crosshair) up and left of the place where clicks arrive.
+        let x = cursor.x, y = cursor.y
         DispatchQueue.main.async { [weak self] in self?.onPointer?(image, x, y) }
     }
 
@@ -1040,8 +1050,8 @@ final class CustomGPU: NSObject, VZCustomVirtioDeviceConfigurationDelegate,
         context.draw(
             pointer,
             in: CGRect(
-                x: cursor.x - cursor.hotX,
-                y: frame.height - (cursor.y - cursor.hotY) - pointer.height,
+                x: cursor.x,
+                y: frame.height - cursor.y - pointer.height,
                 width: pointer.width, height: pointer.height))
         return context.makeImage()
     }

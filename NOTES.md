@@ -1625,6 +1625,18 @@ command-line switches, request verbs, signals and environment variables.
 | `--snapshot <manager\|new\|instance name> <png>` | Renders a view of the manager to a picture |
 | `--convert-qcow2 <image> <raw>` | Runs the image converter |
 
+### Pointer picture of the desktop
+
+The cursor commands of virtio-gpu (`UPDATE_CURSOR`, `MOVE_CURSOR`) carry the position of
+the top-left corner of the pointer picture, as the cursor plane of the guest's driver has
+it, and the hot spot as separate information. The picture is drawn at that position.
+Until 2026-12-13 the hot spot was subtracted again: the arrow was drawn 4 points up and
+left of the place where clicks arrive, the text cursor 12 points (Retina display), which
+selected the line below in a terminal. Measured with `pointer <x> <y>`, `kill -USR1`
+(`frame.png` without and `frame-view.png` with the pointer) and `TOPWORK_POINTER_DEBUG`,
+which logs position and hot spot and writes the picture to the temporary folder. Example
+on 26.04 without Retina: asked 384,480; position 379,475; hot spot 4,4.
+
 ### Request verbs
 
 Requests are passed with `--apps <vm> …` or written to the request files (section 12).

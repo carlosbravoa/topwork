@@ -308,7 +308,15 @@ enum ProgramStore {
         if files.fileExists(atPath: app.path),
             !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
         { return app }
-        try? files.removeItem(at: app)
+        // The bundle is made in a folder beside its place and moved there when it is
+        // complete and signed. Two processes may make the same launcher at the same time
+        // (the virtual machine for Open With, the manager for a click); written in place,
+        // one removed the files the other was writing, and the launcher did not open.
+        let place = app
+        let staging = place.deletingLastPathComponent().appendingPathComponent(
+            ".making-\(UUID().uuidString)", isDirectory: true)
+        defer { try? files.removeItem(at: staging) }
+        app = staging.appendingPathComponent(place.lastPathComponent, isDirectory: true)
         let macOS = app.appendingPathComponent("Contents/MacOS", isDirectory: true)
         let resources = app.appendingPathComponent("Contents/Resources", isDirectory: true)
         try files.createDirectory(at: macOS, withIntermediateDirectories: true)
@@ -365,8 +373,15 @@ enum ProgramStore {
         guard sign.terminationStatus == 0 else {
             throw TopworkError("The launcher of \(program.name) could not be signed: \(said.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
-        LSRegisterURL(app as CFURL, true)
-        return app
+        try? files.removeItem(at: place)
+        do {
+            try files.moveItem(at: app, to: place)
+        } catch {
+            // Another process put its copy there in the same moment: that one is used.
+            guard files.fileExists(atPath: place.path) else { throw error }
+        }
+        LSRegisterURL(place as CFURL, true)
+        return place
     }
 }
 

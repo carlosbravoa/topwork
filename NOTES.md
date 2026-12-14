@@ -1625,6 +1625,38 @@ command-line switches, request verbs, signals and environment variables.
 | `--snapshot <manager\|new\|instance name> <png>` | Renders a view of the manager to a picture |
 | `--convert-qcow2 <image> <raw>` | Runs the image converter |
 
+### Verbs for scripts and the MCP server
+
+`Sources/Topwork/Agent.swift` holds `AgentTools` (list, create, start, stop, exec, windows,
+screenshot, open, forward) and `MCPServer`. The command line (`--list`, `--start`,
+`--stop`, `--exec`, `--windows`, `--screenshot`) and `--mcp` call the same functions;
+`AgentTools.runCommandLine` is the first check in `main.swift`.
+
+- **Path of a request.** The command-line process posts `agent <id> <verb> <payload in
+  base64>` (tab separated) to the request folder of the virtual machine. The process of
+  the virtual machine (`LinuxApps.answerAgent`) writes the answer as JSON to
+  `<instance>/agent-answers/<id>.json`, which the caller reads and removes.
+- **exec.** Passed to the runner in Ubuntu as `exec <size>` with a JSON body (`command`,
+  `cwd`, `timeout`, `stdin`). The runner starts `bash -lc` as the user of the desktop in
+  its own process group, ends the group after the timeout and answers with `exit`,
+  `stdout`, `stderr` (last 200,000 characters each), `timed_out`, `truncated` and
+  `milliseconds`. The request is repeated for 30 seconds when the runner answers
+  nothing: right after a start the app support may be in its update.
+- **screenshot.** A Linux window is rendered from its view (`LinuxSurface.savePicture`),
+  the desktop from the view of the desktop window; no screen recording permission is
+  involved. The MCP server halves pictures wider than 1,600 pixels.
+- **Window ids** are the window numbers of AppKit, unique in the process.
+- **create.** The server runs its own binary with `--create … --apps-only`, so the first
+  start has no desktop window. The password is the generated one, available in the
+  manager.
+- **MCP.** JSON-RPC 2.0, one message per line: `initialize`, `ping`, `tools/list`,
+  `tools/call`. Tool faults are returned as results with `isError`.
+- **Tested on 2026-12-14** with a test client (26.04): creation with a shared folder,
+  a C file of the shared folder compiled and run, a GTK program written, opened and
+  pictured, the desktop pictured, a port forwarded and reached from the Mac, a read-only
+  folder refused a write, timeout with exit status 124. Untested: 24.04, an MCP client
+  other than the test client.
+
 ### Time zone
 
 The time zone of the Mac (`TimeZone.current.identifier`) is sent to the runner with the

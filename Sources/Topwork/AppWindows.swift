@@ -41,6 +41,9 @@ final class LinuxAppSession: NSObject {
     /// The launcher app that stands for this program in the Dock (its process), or 0.
     var launcher: pid_t = 0
 
+    /// The windows of the program without its menus and other popups.
+    var topLevelSurfaces: [LinuxSurface] { surfaces.values.filter { !$0.isPopup }.sorted { $0.id < $1.id } }
+
     /// Brings the program's windows to the front; the one that had the keyboard last on top.
     func raise() {
         let windows = surfaces.values.map(\.window).filter { $0.canBecomeKey }
@@ -758,7 +761,17 @@ final class LinuxSurface: NSObject, NSWindowDelegate {
     private(set) var subsurfaces: [UInt32: LinuxSubsurface] = [:]
     private weak var session: LinuxAppSession?
     private let view: LinuxSurfaceView
-    private let isPopup: Bool
+    let isPopup: Bool
+
+    /// The content of the window as a PNG file; the size in pixels, or nil.
+    func savePicture(to url: URL) -> (width: Int, height: Int)? {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]),
+            (try? data.write(to: url, options: .atomic)) != nil
+        else { return nil }
+        return (bitmap.pixelsWide, bitmap.pixelsHigh)
+    }
     /// The size the program last drew at, in points; a resize to it is not sent back.
     private var drawnSize = NSSize.zero
     /// The frame of the window when the user began to drag an edge.
@@ -1228,6 +1241,77 @@ final class LinuxApps {
 
     private var requestsWatcher: DispatchSourceFileSystemObject?
 
+    // MARK: Requests with an answer (command line, MCP server)
+
+    static func answerURL(_ instance: Instance, id: String) -> URL {
+        instance.directory.appendingPathComponent("agent-answers", isDirectory: true)
+            .appendingPathComponent(id + ".json")
+    }
+
+    /// A picture of the desktop view, written to a file; set by the owner of the window.
+    var onDesktopPicture: ((URL) -> Bool)?
+
+    private func answerAgent(id: String, verb: String, payload: String) {
+        guard id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return }
+        let url = Self.answerURL(instance, id: id)
+        func answer(_ data: Data) {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+        func answer(_ object: [String: Any]) {
+            answer((try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8))
+        }
+        let body = Data(base64Encoded: payload) ?? Data()
+        let asked = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        switch verb {
+        case "exec":
+            // Passed on to the runner in Ubuntu, which answers with JSON.
+            // A runner from before this request answers nothing. Right after the start the
+            // app support may still be in its update, so the request is repeated for a while.
+            func attempt(_ left: Int) {
+                ask("exec \(body.count)", body: body, patience: 20) { data in
+                    if let data, !data.isEmpty {
+                        answer(data)
+                    } else if left > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { attempt(left - 1) }
+                    } else {
+                        answer(["error": "Ubuntu did not answer. App support may be missing or out of date."])
+                    }
+                }
+            }
+            attempt(10)
+        case "windows":
+            answer(["windows": agentWindows().map { $0.description }])
+        case "screenshot":
+            guard let path = asked["path"] as? String else { return answer(["error": "no path"]) }
+            let file = URL(fileURLWithPath: path)
+            if let number = asked["window"] as? Int {
+                guard let surface = sessions.flatMap(\.topLevelSurfaces).first(where: { $0.window.windowNumber == number })
+                else { return answer(["error": "no Linux window with the id \(number)"]) }
+                guard let size = surface.savePicture(to: file) else { return answer(["error": "the picture could not be written"]) }
+                answer(["path": path, "width": size.width, "height": size.height, "title": surface.window.title])
+            } else {
+                guard onDesktopPicture?(file) == true else {
+                    return answer(["error": "the desktop window is not shown; switch to Full-desktop mode or name a window"])
+                }
+                answer(["path": path])
+            }
+        default:
+            answer(["error": "unknown request \(verb)"])
+        }
+    }
+
+    private func agentWindows() -> [(description: [String: Any], surface: LinuxSurface)] {
+        sessions.flatMap(\.topLevelSurfaces).filter { $0.window.isVisible }.map { surface in
+            let size = surface.window.contentView?.bounds.size ?? .zero
+            return ([
+                "id": surface.window.windowNumber, "title": surface.window.title,
+                "width": Int(size.width), "height": Int(size.height),
+            ], surface)
+        }
+    }
+
     private func takePostedRequests() {
         let directory = Self.requestsURL(instance)
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
@@ -1695,7 +1779,11 @@ final class LinuxApps {
         do {
             let words = line.split(separator: " ", maxSplits: 2).map(String.init)
             let fields = line.split(separator: "\t").map(String.init)
-            if fields.count >= 3, fields[0] == "launch", let pid = pid_t(fields[1]) {
+            if fields.count >= 3, fields[0] == "agent" {
+                // agent <id> <verb> [payload in base64]: a request that is answered through
+                // a file, from the command line and the MCP server.
+                answerAgent(id: fields[1], verb: fields[2], payload: fields.count > 3 ? fields[3] : "")
+            } else if fields.count >= 3, fields[0] == "launch", let pid = pid_t(fields[1]) {
                 // launch <launcher's process> <command> <file>…: from a launcher app, which
                 // stays in the Dock for as long as the program runs.
                 openProgram(fields[2], files: Array(fields.dropFirst(3)), launcher: pid)

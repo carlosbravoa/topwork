@@ -83,6 +83,58 @@ Switch to Full-desktop Mode starts it again.
 - **Clock.** The clock of Ubuntu is corrected after a pause and after the Mac wakes from
   sleep.
 
+## Use by scripts and coding agents
+
+Topwork has command-line verbs and an MCP server (Model Context Protocol). They are
+intended for scripts and for coding agents that build, run and inspect software for
+Ubuntu on the Mac: commands are run in Ubuntu, Linux programs are opened as Mac windows,
+and a picture of a window is returned. Both use the same functions of the binary
+`Topwork.app/Contents/MacOS/Topwork`. Commands in Ubuntu require GPU acceleration for the
+virtual machine and macOS 27.
+
+### MCP server
+
+`Topwork --mcp` is an MCP server on standard input and output. It is registered in
+Claude Code with:
+
+```bash
+claude mcp add topwork -- /Applications/Topwork.app/Contents/MacOS/Topwork --mcp
+```
+
+Other MCP clients take the same command in their configuration:
+
+```json
+{ "mcpServers": { "topwork": { "command": "/Applications/Topwork.app/Contents/MacOS/Topwork", "args": ["--mcp"] } } }
+```
+
+| Tool | Function |
+| --- | --- |
+| `list_vms` | Virtual machines with state, mode and shared folders |
+| `create_vm` | A new virtual machine, started in Apps-only mode, with one shared folder or none |
+| `start_vm`, `stop_vm` | Start in Apps-only or Full-desktop mode and wait until Ubuntu is ready; shut down |
+| `run_command` | A bash command in Ubuntu: exit status, output, error output |
+| `open_app` | A Linux program as a Mac window; returns the new windows |
+| `list_windows`, `screenshot` | The open Linux windows; a picture of one window or of the desktop |
+| `forward_port` | A port of Ubuntu at `localhost` on the Mac |
+
+A virtual machine is deleted in the manager only. A virtual machine created by
+`create_vm` sees the one folder named in the request, or none.
+
+The skill [skills/topwork/SKILL.md](skills/topwork/SKILL.md) describes the sequence of
+work and the rules for an agent. For Claude Code it is copied to
+`~/.claude/skills/topwork/`.
+
+### Command line
+
+| Command | Result |
+| --- | --- |
+| `Topwork --list` | The virtual machines as JSON |
+| `Topwork --start <vm> [--desktop]` | Starts and waits until Ubuntu is ready |
+| `Topwork --stop <vm>` | Shuts down |
+| `Topwork --exec <vm> [--cwd=<folder>] [--timeout=<seconds>] -- <command>` | Runs a command in Ubuntu with its output, error output and exit status (124 after the timeout) |
+| `Topwork --windows <vm>` | The open Linux windows as JSON |
+| `Topwork --screenshot <vm> <png> [window id]` | A picture of a window, or of the desktop |
+
 ## Apps-only mode: Linux apps as Mac windows
 
 Apps-only mode is used to work with Linux apps beside Mac applications without the window

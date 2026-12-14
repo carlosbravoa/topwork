@@ -179,6 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                         }
                     }
                     apps.onShowDesktop = { [weak self] in self?.showDesktop() }
+                    apps.onDesktopPicture = { [weak self] url in
+                        guard let self, self.vmWindow.isOnScreen else { return false }
+                        return self.vmWindow.saveCustomViewPicture(to: url)
+                    }
                     apps.onHideDesktop = { [weak self] in self?.hideDesktop() }
                     apps.onPointerTest = { [weak self] x, y in self?.vmWindow.testPointer(x, y) }
                     apps.onClickTest = { [weak self] x, y in self?.vmWindow.testClick(x, y) }
@@ -641,6 +645,10 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showManager(_ sender: Any?) { controller.show() }
 }
 
+// Verbs for scripts and agents (`--list`, `--start`, `--stop`, `--exec`, `--windows`,
+// `--screenshot`) and the MCP server (`--mcp`): see Agent.swift.
+if let status = AgentTools.runCommandLine(CommandLine.arguments) { exit(status) }
+
 // Developer check: `--snapshot <manager|new|instance name> <png>` renders the manager's views.
 if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--snapshot" {
     let application = NSApplication.shared
@@ -775,6 +783,7 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
         let model = ManagerModel(polling: false)
         model.resetDraft()
         var password: String?
+        var appsOnly = false
         // `--release=<codename>` picks the Ubuntu release; other arguments are shared folders.
         for argument in CommandLine.arguments.dropFirst(3) {
             if argument.hasPrefix("--release=") {
@@ -784,6 +793,9 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
                 model.draftRebuildBase = true
             } else if argument == "--vulkan" {
                 model.draft.vulkan = true
+            } else if argument == "--apps-only" {
+                // The first start in Apps-only mode, without the desktop window.
+                appsOnly = true
             } else if argument.hasPrefix("--sharing=") {
                 // `none`, `folders` or `userFolders`, as the Share menu of the New sheet.
                 model.draft.sharing = String(argument.dropFirst("--sharing=".count))
@@ -805,7 +817,8 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--create" {
         }
         if model.draftRebuildBase { ImagePreparer.discardBaseImage(release: model.draft.release) }
         let created = model.create(
-            name: CommandLine.arguments[2], settings: model.draft, start: true, password: password)
+            name: CommandLine.arguments[2], settings: model.draft, start: !appsOnly, password: password)
+        if created, appsOnly { model.start(CommandLine.arguments[2], programsOnly: true) }
         if let message = model.errorMessage { log("Error: \(message)") }
         return created
     }

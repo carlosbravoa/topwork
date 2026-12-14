@@ -11,6 +11,8 @@ host and wdcomp talk directly: frames one way, input the other.
 """
 import json
 import os
+import time
+import signal
 import hashlib
 import re
 import shlex
@@ -616,6 +618,68 @@ def watch_programs():
                     pass
 
 
+EXEC_OUTPUT_LIMIT = 200_000
+
+
+def run_command(connection, request):
+    """`exec <size>` and then that many bytes of JSON: {"command", "cwd", "timeout", "stdin"}.
+    Runs the command with bash as the user of the desktop and answers with JSON: exit
+    status, output and error output (each cut to its last 200,000 characters). For
+    scripts and for agents that build and test software in Ubuntu."""
+    def answer(**fields):
+        return json.dumps(fields)
+    try:
+        left = int(request.split(" ", 1)[1])
+        body = b""
+        while len(body) < left:
+            data = connection.recv(min(left - len(body), 1 << 20))
+            if not data:
+                break
+            body += data
+        asked = json.loads(body.decode())
+        command = asked["command"]
+        timeout = min(max(float(asked.get("timeout") or 120), 1), 3600)
+        cwd = os.path.expanduser(asked.get("cwd") or "~")
+        if not os.path.isdir(cwd):
+            return answer(error=f"no such folder in Ubuntu: {cwd}")
+    except (ValueError, KeyError, IndexError) as error:
+        return answer(error=f"malformed request: {error}")
+    environment = dict(os.environ)
+    environment.setdefault("HOME", os.path.expanduser("~"))
+    environment.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    environment.setdefault("LANG", "C.UTF-8")
+    environment["DEBIAN_FRONTEND"] = "noninteractive"
+    print(f"exec: {command[:200]}", flush=True)
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(
+            ["bash", "-lc", command], cwd=cwd, env=environment, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as error:
+        return answer(error=str(error))
+    timed_out = False
+    try:
+        out, err = process.communicate((asked.get("stdin") or "").encode(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        # The whole group: the command may have started others.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        out, err = process.communicate()
+
+    def text(data):
+        decoded = data.decode("utf-8", "replace")
+        cut = len(decoded) > EXEC_OUTPUT_LIMIT
+        return (decoded[-EXEC_OUTPUT_LIMIT:] if cut else decoded), cut
+    stdout, cut_out = text(out)
+    stderr, cut_err = text(err)
+    return answer(
+        exit=process.returncode, stdout=stdout, stderr=stderr, timed_out=timed_out,
+        truncated=cut_out or cut_err, milliseconds=int((time.monotonic() - started) * 1000))
+
+
 def set_time_zone(name):
     """Gives Ubuntu the time zone of the Mac, so that both clocks show the same time."""
     if not re.fullmatch(r"[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+){0,2}", name) or not os.path.exists(
@@ -651,6 +715,9 @@ def serve(connection, number):
             return
         if request == "version":
             connection.sendall(support_version().encode())
+            return
+        if request.startswith("exec "):
+            connection.sendall(run_command(connection, request).encode())
             return
         if request.startswith("zone "):
             connection.sendall(set_time_zone(request[5:].strip()).encode())

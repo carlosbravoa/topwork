@@ -21,6 +21,12 @@ chpasswd:
 
 ssh_pwauth: false
 
+# Automatic updates wait until the next boot. An update of a system library restarts the
+# services, cloud-init-main among them, and the installation ended halfway. The mask is in
+# /run and is made once for this machine, so it is gone after the restart at the end.
+bootcmd:
+  - [cloud-init-per, instance, topwork-hold-updates, systemctl, mask, --runtime, apt-daily.service, apt-daily-upgrade.service]
+
 package_update: true
 packages:
   - ubuntu-desktop-minimal

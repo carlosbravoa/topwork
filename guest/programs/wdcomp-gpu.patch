@@ -61,7 +61,7 @@ index 2157887..c53df9d 100644
  /* IPC_POINTER kinds. Button events carry the browser's button index in `arg`;
   * axis events carry the axis in `arg` and the delta, in pixels, in `value`. */
 diff --git a/compositor/src/wdcomp.c b/compositor/src/wdcomp.c
-index 823aa18..83b32d5 100644
+index 823aa18..b54e215 100644
 --- a/compositor/src/wdcomp.c
 +++ b/compositor/src/wdcomp.c
 @@ -44,11 +44,18 @@
@@ -703,7 +703,33 @@ index 823aa18..83b32d5 100644
  /* ------------------------------------------------------------------ */
  /* Clipboard                                                           */
  /*                                                                     */
-@@ -3516,6 +4004,20 @@ static struct wdc_popup *grabbing_popup(struct wdc_server *server) {
+@@ -2847,6 +3335,16 @@ static bool is_text_mime(const char *mime) {
+ 
+ static void offer_selection_to_all(struct wdc_server *server);
+ 
++/* The clipboard changes hands. The source that had it is told: without
++ * `cancelled` a toolkit believes that its copy is still the clipboard, ignores
++ * later offers and pastes the old text. */
++static void selection_replace_source(struct wdc_server *server,
++		struct wl_resource *source) {
++	struct wl_resource *old = server->seat.selection_source;
++	server->seat.selection_source = source;
++	if (old && old != source) wl_data_source_send_cancelled(old);
++}
++
+ /* One in-flight read of an application's selection. */
+ struct wdc_selection_read {
+ 	struct wdc_server *server;
+@@ -3395,7 +3893,7 @@ static void data_device_set_selection(struct wl_client *client,
+ 	if (!source) return;
+ 
+ 	/* The application owns the clipboard now; our own text steps aside. */
+-	server->seat.selection_source = source;
++	selection_replace_source(server, source);
+ 	free(server->seat.offered);
+ 	server->seat.offered = NULL;
+ 	server->seat.offered_from_x = false;
+@@ -3516,6 +4014,20 @@ static struct wdc_popup *grabbing_popup(struct wdc_server *server) {
  	return NULL;
  }
  
@@ -724,7 +750,7 @@ index 823aa18..83b32d5 100644
  static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		void *user) {
  	struct wdc_server *server = user;
-@@ -3574,6 +4076,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+@@ -3574,6 +4086,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
  		xdg->cfg_width = w;
  		xdg->cfg_height = h;
  		logdbg("w%u configure %dx%d", xdg->id, w, h);
@@ -741,7 +767,15 @@ index 823aa18..83b32d5 100644
  		toplevel_send_configure(toplevel);
  		/* A toplevel configure is only complete with its xdg_surface half. */
  		if (xdg->resource)
-@@ -3752,6 +4264,16 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+@@ -3745,13 +4267,23 @@ static void handle_ipc_message(uint8_t type, const uint8_t *payload, size_t len,
+ 		free(server->seat.offered);
+ 		server->seat.offered = text;
+ 		server->seat.offered_from_x = x_has_it;
+-		server->seat.selection_source = NULL;
++		selection_replace_source(server, NULL);
+ 		logdbg("clipboard: %zu bytes from the browser", len);
+ 		offer_selection_to_all(server);
+ 		if (server->xwm && !x_has_it) xwm_set_clipboard(server->xwm, text, len);
  		break;
  	}
  
@@ -758,7 +792,16 @@ index 823aa18..83b32d5 100644
  	case IPC_FOCUS: {
  		if (len < 5) return;
  		struct wdc_surface *focused =
-@@ -4654,6 +5176,8 @@ static void usage(FILE *out) {
+@@ -4306,7 +4838,7 @@ static void xwm_on_clipboard(void *data, const char *text, size_t len) {
+ 	free(server->seat.offered);
+ 	server->seat.offered = copy;
+ 	server->seat.offered_from_x = true;
+-	server->seat.selection_source = NULL;
++	selection_replace_source(server, NULL);
+ 	logdbg("clipboard: %zu bytes from an X client", len);
+ 	if (server->ipc) ipc_send(server->ipc, IPC_COPY, copy, len, NULL, 0);
+ 	offer_selection_to_all(server);
+@@ -4654,6 +5186,8 @@ static void usage(FILE *out) {
  		"  -l, --layout NAME   xkb keyboard layout (default us)\n"
  		"      --variant NAME  xkb layout variant\n"
  		"      --no-force-shm  do not push the client's toolkit off the GPU\n"
@@ -767,7 +810,7 @@ index 823aa18..83b32d5 100644
  		"  -v, --verbose       log damage rectangles and protocol detail\n"
  		"  -h, --help          this\n"
  		"\n"
-@@ -4691,11 +5215,13 @@ int main(int argc, char **argv) {
+@@ -4691,11 +5225,13 @@ int main(int argc, char **argv) {
  		.max_frames = 0,
  		.running = true,
  		.x_display = -1,
@@ -781,7 +824,7 @@ index 823aa18..83b32d5 100644
  	bool ipc_mode = false;
  	const char *layout = "us";
  	const char *variant = NULL;
-@@ -4709,6 +5235,7 @@ int main(int argc, char **argv) {
+@@ -4709,6 +5245,7 @@ int main(int argc, char **argv) {
  		{"layout", required_argument, NULL, 'l'},
  		{"variant", required_argument, NULL, 'V'},
  		{"no-force-shm", no_argument, NULL, 'S'},
@@ -789,7 +832,7 @@ index 823aa18..83b32d5 100644
  		/* Long-only: -S is taken, and this is not a thing anyone types twice. */
  		{"scale", required_argument, NULL, 'C'},
  		{"output", required_argument, NULL, 'O'},
-@@ -4782,6 +5309,9 @@ int main(int argc, char **argv) {
+@@ -4782,6 +5319,9 @@ int main(int argc, char **argv) {
  		case 'S':
  			force_shm = false;
  			break;
@@ -799,7 +842,7 @@ index 823aa18..83b32d5 100644
  		case 'X':
  			server.xwayland = true;
  			break;
-@@ -4864,6 +5394,8 @@ int main(int argc, char **argv) {
+@@ -4864,6 +5404,8 @@ int main(int argc, char **argv) {
  		&server, cursor_manager_bind);
  	wl_global_create(server.display, &wp_viewporter_interface, 1, &server,
  		viewporter_bind);

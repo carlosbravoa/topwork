@@ -252,6 +252,12 @@ whose reason is not evident from the files.
   the desktop install a second lease appears, keyed by the MAC address, with a different
   IP. `scripts/guest-ip.sh` matches `/var/db/dhcpd_leases` by MAC or host name and takes
   the newest lease.
+- **Automatic updates during the first boot.** `apt-daily.service` and
+  `apt-daily-upgrade.service` are masked in `/run` by `bootcmd`, once per machine, until
+  the restart at the end of the first boot. On 2026-12-15 an update of `libc6` was
+  installed 15 seconds into the first boot; `needrestart` restarted the services,
+  `cloud-init-main.service` included (its exclusion list names only the older units of
+  cloud-init), and the guest agent was never enabled.
 - **virtiofs mount.** The `mounts` module of cloud-init expects a block device name and
   drops other entries, so the `hostshare` line is appended to `/etc/fstab` from `runcmd`.
 - **Kernel parameter.** For a virtual machine with `gpuAcceleration`, `video=Virtual-1:d`
@@ -1293,6 +1299,12 @@ matches an Ubuntu session.
   the clipboard of the Mac is offered to the program when one of its windows becomes the
   key window. Verified with Text Editor: paste from `pbcopy`, then select all and copy of
   a 447 kB document to `pbpaste`.
+  When the clipboard changes hands, `wdcomp` sends `cancelled` to the source that had it
+  (`selection_replace_source`). Without it, a GTK program that had copied something
+  continued to paste its own text and ignored the clipboard of the Mac.
+  `TOPWORK_PASTEBOARD=<name>` in the environment of the virtual machine process selects a
+  named pasteboard for tests in place of the real clipboard. Verified on 26.04 with GTK 3
+  and GTK 4: copy in the program, copy on the Mac, paste in the program.
 - Verified with `wev` and layouts chosen by name (`layout`): Spanish-ISO (ñ, Ñ, Option-2
   @, Option-`[`, dead acute), French (a on Q, é, Shift for digits), German (z/y, ü,
   Option-L @), US and ABC (left Option remains Alt, Option-E dead acute, Caps Lock).

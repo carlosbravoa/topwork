@@ -34,6 +34,10 @@ final class LinuxAppSession: NSObject {
     private var subsurfaceWindow: [UInt32: UInt32] = [:]
     /// The pointer the program asked for.
     private(set) var cursor = NSCursor.arrow
+    /// The clipboard of the Mac. `TOPWORK_PASTEBOARD=<name>` uses a named pasteboard, so
+    /// that tests leave the real clipboard as it is.
+    static let pasteboard = ProcessInfo.processInfo.environment["TOPWORK_PASTEBOARD"]
+        .map { NSPasteboard(name: NSPasteboard.Name($0)) } ?? .general
     /// The Mac clipboard as last exchanged with the program, so nothing is sent twice.
     private var clipboardChange = -1
     private let writeQueue = DispatchQueue(label: "topwork.apps.write")
@@ -303,7 +307,7 @@ final class LinuxAppSession: NSObject {
         case "Y":
             // The program copied text: it becomes the Mac's clipboard.
             let text = String(decoding: p, as: UTF8.self)
-            let pasteboard = NSPasteboard.general
+            let pasteboard = Self.pasteboard
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
             clipboardChange = pasteboard.changeCount
@@ -530,7 +534,7 @@ final class LinuxAppSession: NSObject {
 
     /// Gives the program the Mac's clipboard text, if it changed since the last exchange.
     func offerClipboard() {
-        let pasteboard = NSPasteboard.general
+        let pasteboard = Self.pasteboard
         guard pasteboard.changeCount != clipboardChange else { return }
         clipboardChange = pasteboard.changeCount
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }

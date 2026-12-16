@@ -379,7 +379,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillTerminate(_ notification: Notification) {
         linuxApps?.endLaunchers()
         if let instance = try? Instance.load(name: instanceName) {
-            ProgramStore.setOpenWith(instance, on: false)
+            // The launchers of the apps that were open. With Open With they stay.
+            if !instance.settings.appsInOpenWith {
+                try? FileManager.default.removeItem(at: ProgramStore.runningLauncherDirectory(instance))
+            }
             try? FileManager.default.removeItem(at: instance.desktopShownURL)
             try? FileManager.default.removeItem(at: instance.readyURL)
         }
@@ -521,7 +524,7 @@ final class ManagerAppDelegate: NSObject, NSApplicationDelegate {
         // Launchers made by an earlier version, or from another place of this app.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             ProgramStore.refreshLaunchers()
-            ProgramStore.clearOpenWithOfStopped()
+            ProgramStore.syncAllLaunchers()
         }
     }
 
@@ -720,11 +723,17 @@ if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--send" {
 if CommandLine.arguments.count >= 4, CommandLine.arguments[1] == "--apps" {
     do {
         let instance = try Instance.load(name: CommandLine.arguments[2])
-        if CommandLine.arguments[3] == "launchers" {
-            // What the manager's "Add All to Applications" does.
-            for program in ProgramStore.load(instance) {
-                print(try ProgramStore.makeLauncher(program, instance).path)
+        if ["applications", "openwith"].contains(CommandLine.arguments[3]) {
+            // What the two switches under Apps in the manager do: `applications on|off`.
+            guard CommandLine.arguments.count == 5, ["on", "off"].contains(CommandLine.arguments[4]) else {
+                throw TopworkError("Usage: --apps <name> \(CommandLine.arguments[3]) on|off")
             }
+            let on = CommandLine.arguments[4] == "on"
+            let applications = CommandLine.arguments[3] == "applications"
+            var changed = instance
+            if applications { changed.settings.appsInApplications = on } else { changed.settings.appsInOpenWith = on }
+            try changed.save()
+            ProgramStore.syncLaunchersNow(instance.name, leavingApplications: applications && !on)
             exit(0)
         }
         if CommandLine.arguments[3] == "start", CommandLine.arguments.count >= 5 {

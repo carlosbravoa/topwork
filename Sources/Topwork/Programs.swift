@@ -70,53 +70,125 @@ enum ProgramStore {
             : bundle
     }
 
-    /// Open With of the Finder lists the Linux apps of a virtual machine while it runs.
-    /// The launchers in the virtual machine's own folder carry the kinds of file; they
-    /// are made when its list of apps arrives and removed when it stops. Launchers in
-    /// Applications carry none, so a stopped virtual machine is absent from Open With.
-    static func setOpenWith(_ instance: Instance, on: Bool) {
+    /// The launchers are made and removed one virtual machine at a time, in the order of the
+    /// requests: the settings are read when the work starts, so the last change counts.
+    private static let launcherQueue = DispatchQueue(label: "topwork.launchers", qos: .utility)
+
+    /// Brings the launchers of a virtual machine in line with its settings. With
+    /// `leavingApplications` the launchers in Applications are removed: the setting was just
+    /// switched off. Otherwise those the user added one by one are kept.
+    static func syncLaunchers(_ name: String, leavingApplications: Bool = false) {
+        launcherQueue.async { syncLaunchersNow(name, leavingApplications: leavingApplications) }
+    }
+
+    static func syncLaunchersNow(_ name: String, leavingApplications: Bool = false) {
+        let config = Instance.supportDirectory.appendingPathComponent("\(name)/config.json")
+        guard FileManager.default.fileExists(atPath: config.path), let instance = try? Instance.load(name: name)
+        else { return }
+        syncOpenWith(instance)
+        if instance.settings.appsInApplications {
+            syncApplications(instance)
+        } else if leavingApplications {
+            removeFromApplications(instance)
+        }
+    }
+
+    /// Every virtual machine, when the manager starts: one that ended without notice leaves
+    /// launchers, and Topwork may have moved.
+    static func syncAllLaunchers() {
+        for name in InstanceStore.names() { syncLaunchers(name) }
+    }
+
+    private static func info(of app: URL) -> NSDictionary? {
+        NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+    }
+
+    private static func isOpen(_ info: NSDictionary) -> Bool {
+        guard let identifier = info["CFBundleIdentifier"] as? String else { return false }
+        return !NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
+    }
+
+    private static func bundles(in directory: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "app" }
+    }
+
+    private static func isCurrent(_ app: URL, _ program: LinuxProgram, _ instance: Instance, inApplications: Bool) -> Bool {
+        guard let info = info(of: app) else { return false }
+        let hasTypes = !((info["CFBundleDocumentTypes"] as? [Any]) ?? []).isEmpty
+        return info["TopworkCommand"] as? String == program.command
+            && info["TopworkApp"] as? String == appURL.path
+            && info["CFBundleDisplayName"] as? String == displayName(program, instance, inApplications: inApplications)
+            && hasTypes != inApplications
+    }
+
+    /// Open With of the Finder lists the apps whose launchers carry kinds of file. These
+    /// launchers are in the virtual machine's own folder and exist while the setting is on,
+    /// also when the virtual machine is stopped: a file opened with one starts it.
+    private static func syncOpenWith(_ instance: Instance) {
         let files = FileManager.default
         let directory = runningLauncherDirectory(instance)
-        guard on else {
-            try? files.removeItem(at: directory)
+        guard instance.settings.appsInOpenWith else {
+            if InstanceStore.runningPID(instance.name) == nil {
+                try? files.removeItem(at: directory)
+                return
+            }
+            // A launcher without kinds of file only stands for an app opened by the manager.
+            for app in bundles(in: directory) {
+                guard let info = info(of: app), !((info["CFBundleDocumentTypes"] as? [Any]) ?? []).isEmpty,
+                    !isOpen(info)
+                else { continue }
+                try? files.removeItem(at: app)
+            }
             return
         }
         guard files.fileExists(atPath: appURL.appendingPathComponent("Contents/Helpers/TopworkLauncher").path)
         else { return }
-        let programs = load(instance).filter { !documentTypes($0).isEmpty }
+        let listed = load(instance)
+        guard !listed.isEmpty else { return }
         var wanted: Set<String> = []
         var made = 0
-        for program in programs {
+        for program in listed where !documentTypes(program).isEmpty {
             let app = runningLauncherURL(program, instance)
             wanted.insert(app.lastPathComponent)
-            if let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-                info["TopworkCommand"] as? String == program.command,
-                info["TopworkApp"] as? String == appURL.path,
-                info["CFBundleDisplayName"] as? String == displayName(program, instance, inApplications: false),
-                !((info["CFBundleDocumentTypes"] as? [Any]) ?? []).isEmpty
-            { continue }
+            if isCurrent(app, program, instance, inApplications: false) { continue }
             if (try? makeLauncher(program, instance, in: directory)) != nil { made += 1 }
         }
         // Launchers of apps that are no longer listed, or that open no kind of file.
-        for app in (try? files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        where app.pathExtension == "app" && !wanted.contains(app.lastPathComponent) {
-            guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-                let identifier = info["CFBundleIdentifier"] as? String,
-                NSRunningApplication.runningApplications(withBundleIdentifier: identifier).isEmpty
-            else { continue }
+        for app in bundles(in: directory) where !wanted.contains(app.lastPathComponent) {
+            guard let info = info(of: app), !isOpen(info) else { continue }
             try? files.removeItem(at: app)
         }
         if made > 0 { log("Open With: \(made) launchers of \(instance.name) registered") }
     }
 
-    /// Removes the Open With launchers of virtual machines that are not running: a
-    /// virtual machine that ended without notice leaves them.
-    static func clearOpenWithOfStopped() {
-        let files = FileManager.default
-        for directory in (try? files.contentsOfDirectory(at: Instance.supportDirectory, includingPropertiesForKeys: nil)) ?? [] {
-            let name = directory.lastPathComponent
-            guard InstanceStore.runningPID(name) == nil else { continue }
-            try? files.removeItem(at: directory.appendingPathComponent("apps/launchers", isDirectory: true))
+    /// A launcher of every listed app in `~/Applications/Topwork`, and none of apps that are
+    /// no longer listed.
+    private static func syncApplications(_ instance: Instance) {
+        let listed = load(instance)
+        guard !listed.isEmpty else { return }
+        var made = 0
+        for program in listed
+        where !isCurrent(launcherURL(program, instance), program, instance, inApplications: true) {
+            if (try? makeLauncher(program, instance)) != nil { made += 1 }
+        }
+        let wanted = Set(listed.map { launcherURL($0, instance).lastPathComponent })
+        for app in launchersInApplications(instance) where !wanted.contains(app.lastPathComponent) {
+            try? FileManager.default.removeItem(at: app)
+        }
+        if made > 0 { log("Applications: \(made) launchers of \(instance.name) made") }
+    }
+
+    static func launchersInApplications(_ instance: Instance) -> [URL] {
+        bundles(in: launcherDirectory).filter { info(of: $0)?["TopworkVM"] as? String == instance.name }
+    }
+
+    static func removeFromApplications(_ instance: Instance) {
+        for app in launchersInApplications(instance) { try? FileManager.default.removeItem(at: app) }
+        // The folder goes with its last launcher.
+        let left = try? FileManager.default.contentsOfDirectory(atPath: launcherDirectory.path)
+        if let left, left.allSatisfy({ $0 == ".DS_Store" }) {
+            try? FileManager.default.removeItem(at: launcherDirectory)
         }
     }
 
@@ -345,8 +417,9 @@ enum ProgramStore {
             "TopworkApp": appURL.path,
             // The kinds of file the Linux program says it opens, so the Finder offers it under
             // Open With. "Alternate": it never takes a kind of file away from a Mac program.
-            // Only the launchers of a running virtual machine carry them (setOpenWith).
-            "CFBundleDocumentTypes": directory == nil ? [] : documentTypes(program),
+            // Only with the setting, and only the launchers outside Applications (syncOpenWith).
+            "CFBundleDocumentTypes": directory != nil && instance.settings.appsInOpenWith
+                ? documentTypes(program) : [],
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
         try data.write(to: app.appendingPathComponent("Contents/Info.plist"))
@@ -529,7 +602,13 @@ struct ProgramsSection: View {
                         .help(program.command)
                         .contextMenu {
                             Button("Open") { open(program) }
-                            Button("Add to Applications") { addLauncher(program) }
+                            if !item.instance.settings.appsInApplications {
+                                if FileManager.default.fileExists(atPath: launcher(program).path) {
+                                    Button("Remove from Applications") { removeLauncher(program) }
+                                } else {
+                                    Button("Add to Applications") { addLauncher(program) }
+                                }
+                            }
                         }
                     }
                 }
@@ -541,13 +620,13 @@ struct ProgramsSection: View {
                     Text("After 30 minutes").tag(30)
                     Text("After 1 hour").tag(60)
                 }
-                HStack {
-                    Text(message ?? "Each opens in its own Mac window. A stopped virtual machine starts in Apps-only mode and then keeps running so the next app opens at once.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Add All to Applications") { addAllLaunchers() }
-                }
+                Text(message ?? "Each opens in its own Mac window. A stopped virtual machine starts in Apps-only mode and then keeps running so the next app opens at once.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+            Toggle("Show the apps in the Applications folder of the Mac", isOn: inApplications)
+            Toggle("Offer the apps under Open With in the Finder", isOn: inOpenWith)
+            Text("The Applications folder makes the apps available in Spotlight and in the Apps list of the Mac. An app or a file opened from the Mac starts the virtual machine if it is stopped.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .onAppear { model.reloadPrograms(item.instance) }
         .onReceive(timer) { _ in model.reloadPrograms(item.instance) }
@@ -558,6 +637,34 @@ struct ProgramsSection: View {
         Binding(
             get: { item.instance.settings.programsIdleMinutes },
             set: { value in model.update(item.id) { $0.programsIdleMinutes = value } })
+    }
+
+    private var inApplications: Binding<Bool> {
+        Binding(
+            get: { item.instance.settings.appsInApplications },
+            set: { on in
+                model.update(item.id) { $0.appsInApplications = on }
+                ProgramStore.syncLaunchers(item.id, leavingApplications: !on)
+            })
+    }
+
+    private var inOpenWith: Binding<Bool> {
+        Binding(
+            get: { item.instance.settings.appsInOpenWith },
+            set: { on in
+                model.update(item.id) { $0.appsInOpenWith = on }
+                ProgramStore.syncLaunchers(item.id)
+            })
+    }
+
+    private func launcher(_ program: LinuxProgram) -> URL { ProgramStore.launcherURL(program, item.instance) }
+
+    private func removeLauncher(_ program: LinuxProgram) {
+        do {
+            try FileManager.default.removeItem(at: launcher(program))
+        } catch {
+            model.errorMessage = error.localizedDescription
+        }
     }
 
     private func open(_ program: LinuxProgram) {
@@ -577,16 +684,6 @@ struct ProgramsSection: View {
         do {
             let url = try ProgramStore.makeLauncher(program, item.instance)
             NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            model.errorMessage = error.localizedDescription
-        }
-    }
-
-    private func addAllLaunchers() {
-        do {
-            for program in programs { try ProgramStore.makeLauncher(program, item.instance) }
-            model.programsMessage[item.id] = "\(programs.count) launchers are in Applications/Topwork in your home folder."
-            NSWorkspace.shared.open(ProgramStore.launcherDirectory)
         } catch {
             model.errorMessage = error.localizedDescription
         }

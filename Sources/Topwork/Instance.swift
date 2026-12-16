@@ -81,6 +81,11 @@ struct InstanceSettings: Codable {
     /// Minutes after the last Linux program's window closed until a machine that was
     /// started for its programs shuts down. 0: it keeps running.
     var programsIdleMinutes = 0
+    /// Keeps a launcher of every Linux app in `~/Applications/Topwork`, where Spotlight and
+    /// the Apps list of the Mac find them.
+    var appsInApplications = false
+    /// Offers the Linux apps under Open With of the Finder, also while the machine is stopped.
+    var appsInOpenWith = false
     /// OpenGL acceleration for the guest, through the app's own GPU device and virglrenderer.
     /// Needs macOS 27. Chosen when the instance is created: the guest is then set up to use
     /// that device as its display (kernel parameter `video=Virtual-1:d`).
@@ -130,6 +135,9 @@ struct InstanceSettings: Codable {
         usbPassthrough = try c.decodeIfPresent(Bool.self, forKey: .usbPassthrough) ?? usbPassthrough
         programsIdleMinutes =
             try c.decodeIfPresent(Int.self, forKey: .programsIdleMinutes) ?? programsIdleMinutes
+        appsInApplications =
+            try c.decodeIfPresent(Bool.self, forKey: .appsInApplications) ?? appsInApplications
+        appsInOpenWith = try c.decodeIfPresent(Bool.self, forKey: .appsInOpenWith) ?? appsInOpenWith
         gpuAcceleration =
             try c.decodeIfPresent(Bool.self, forKey: .gpuAcceleration) ?? gpuAcceleration
         customGPU = try c.decodeIfPresent(Bool.self, forKey: .customGPU) ?? customGPU

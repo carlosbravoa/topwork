@@ -35,6 +35,8 @@ struct VMItem: Identifiable, Equatable {
             && a.instance.settings.microphone == b.instance.settings.microphone
             && a.instance.settings.usbPassthrough == b.instance.settings.usbPassthrough
             && a.instance.settings.programsIdleMinutes == b.instance.settings.programsIdleMinutes
+            && a.instance.settings.appsInApplications == b.instance.settings.appsInApplications
+            && a.instance.settings.appsInOpenWith == b.instance.settings.appsInOpenWith
     }
 }
 
@@ -321,7 +323,12 @@ final class ManagerModel: ObservableObject {
     }
 
     func delete(_ name: String) {
-        attempt { try InstanceStore.trash(name) }
+        let instance = items.first { $0.id == name }?.instance
+        attempt {
+            try InstanceStore.trash(name)
+            // Its launchers in Applications would have nothing to open.
+            if let instance { ProgramStore.removeFromApplications(instance) }
+        }
         reload()
     }
 

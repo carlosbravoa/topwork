@@ -1504,8 +1504,7 @@ final class LinuxApps {
                     try? lines.sorted().joined(separator: "\n").write(
                         to: directory.appendingPathComponent("programs.tsv"), atomically: true, encoding: .utf8)
                     log("Apps: \(lines.count) programs listed")
-                    let instance = self.instance
-                    DispatchQueue.global(qos: .utility).async { ProgramStore.setOpenWith(instance, on: true) }
+                    ProgramStore.syncLaunchers(self.instance.name)
                     return
                 }
                 self.ask("icon \(icons[index].name)") { data in

@@ -101,7 +101,9 @@ Claude Code with:
 claude mcp add topwork -- /Applications/Topwork.app/Contents/MacOS/Topwork --mcp
 ```
 
-Other MCP clients take the same command in their configuration:
+In the Claude app for the Mac, the configuration file is opened with Settings > Developer >
+Edit Config. The entry below is added to it, and the app is restarted. Other MCP clients
+take the same entry:
 
 ```json
 { "mcpServers": { "topwork": { "command": "/Applications/Topwork.app/Contents/MacOS/Topwork", "args": ["--mcp"] } } }
@@ -148,13 +150,16 @@ acceleration and macOS 27.
   in Apps-only mode and is kept running for subsequent apps. An idle timeout
   can be set under "Shut down when no app is open"; the default is Never.
 - **Dock.** Each open app has a Dock icon marked with a penguin badge.
-- **Launchers.** "Add to Applications" creates a launcher application in
-  `~/Applications/Topwork`. Launchers are found by Spotlight and Launchpad. A launcher belongs to
+- **Launchers.** "Show the apps in the Applications folder of the Mac" is a setting of each
+  virtual machine and is off by default. When it is on, every app of the virtual machine has a
+  launcher application in `~/Applications/Topwork`. "Add to Applications" in the context
+  menu of an app creates the launcher of that app only. Launchers are found by Spotlight and Launchpad. A launcher belongs to
   one virtual machine and carries its name, for example "Text Editor (work)"; opening it
   starts that virtual machine.
-- **Open With.** While a virtual machine runs, the Finder offers its Linux apps under
-  Open With for the file types of each app, and the file is opened in that virtual
-  machine. The apps of a stopped virtual machine are absent from Open With.
+- **Open With.** "Offer the apps under Open With in the Finder" is a setting of each
+  virtual machine and is off by default. When it is on, the Finder offers the Linux apps
+  for their file types. The file is opened in that virtual machine, which is started if it
+  is stopped.
 - **Keyboard.** The keyboard layout of the Mac is applied to Linux apps, including
   after a change of input source. In the desktop window, the keyboard setting of Ubuntu
   applies instead.
@@ -237,7 +242,8 @@ The commands below are options of the executable `Topwork.app/Contents/MacOS/Top
 | `--apps <name> list` | The Linux apps of a running virtual machine are listed. |
 | `--apps <name> start <program name>` | An app is opened. The virtual machine is started if required. |
 | `--apps <name> desktop\|hidedesktop` | The desktop window is shown or hidden. |
-| `--apps <name> launchers` | Launchers are created for all apps. |
+| `--apps <name> applications on\|off` | The launchers of all apps in `~/Applications/Topwork` are switched on or off. |
+| `--apps <name> openwith on\|off` | The apps under Open With in the Finder are switched on or off. |
 | `--snapshot manager\|new\|<name> <png>` | A manager screen is rendered to a file. |
 
 ## Files of a virtual machine
@@ -270,7 +276,9 @@ The main keys of `config.json`:
   "gpuAcceleration": true,
   "vulkan": false,
   "microphone": true,
-  "programsIdleMinutes": 0
+  "programsIdleMinutes": 0,
+  "appsInApplications": false,
+  "appsInOpenWith": false
 }
 ```
 

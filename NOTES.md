@@ -133,6 +133,8 @@ The cache directory is `~/Library/Caches/Topwork`: cloud images, desktop base im
 | `vulkan` | `false` | Vulkan through Venus. Requires `gpuAcceleration` and Ubuntu 26.04. Chosen at creation |
 | `usbPassthrough` | `false` | Experimental USB controller and USB menu |
 | `programsIdleMinutes` | `0` | Idle shutdown of a machine started for its programs; 0 disables it |
+| `appsInApplications` | `false` | Launchers of all apps in `~/Applications/Topwork` |
+| `appsInOpenWith` | `false` | Apps offered under Open With in the Finder, also while the machine is stopped |
 | `customGPU` | `false` | Developer switch: the device in 2D mode, shown in a second window |
 | `customGPUOnly` | `false` | Developer switch, with `customGPU`: the device in the main window |
 | `customGPU3D` | `false` | Developer switch, with `customGPU`: virgl |
@@ -1325,8 +1327,8 @@ matches an Ubuntu session.
   VM helper has no Dock icon while it shows only programs (activation policy `accessory`;
   `regular` when the desktop window is shown).
 - Every program is opened through a launcher. The manager creates one in
-  `<instance>/apps/launchers/<Program>.app` and opens it. "Add to Applications" and "Add
-  All to Applications" (also `--apps <vm> launchers`) create the same launchers in
+  `<instance>/apps/launchers/<Program>.app` and opens it. The setting
+  `appsInApplications` and "Add to Applications" create the same launchers in
   `~/Applications/Topwork`, named "Calculator (check2604)", where Spotlight, Launchpad and
   the Dock find them. Both copies have the same bundle identifier, so macOS treats them as
   one application.
@@ -1356,17 +1358,24 @@ matches an Ubuntu session.
 - **Open With.** `CFBundleDocumentTypes` of the launcher lists the Mac types for the
   `MimeType` values of the desktop entry (`UTType(mimeType:)`) with rank `Alternate`, so
   the Finder offers the launcher under Open With and never makes it the default.
-  Launchers are registered with `LSRegisterURL`. Since 2026-12-09 only the launchers in
-  the virtual machine's own folder (`<instance>/apps/launchers`) carry the types, and
-  they exist while the virtual machine runs: `ProgramStore.setOpenWith` makes them in
-  the process of the virtual machine when the list of programs arrives and removes the
-  folder at its end; the manager removes the folders of stopped virtual machines at its
-  start (`clearOpenWithOfStopped`) and makes launchers in Applications again without
-  types (`refreshLaunchers`). Reason: with several virtual machines, Open With listed
-  every app of every virtual machine. With more than one virtual machine the display
-  name carries the name of the virtual machine. Checked with
-  `NSWorkspace.urlsForApplications(toOpen:)`: 7 launchers of a 26.04 virtual machine
-  after its start, none after its end.
+  Launchers are registered with `LSRegisterURL`. Only the launchers in the virtual
+  machine's own folder (`<instance>/apps/launchers`) carry the types. With more than one
+  virtual machine the display name carries the name of the virtual machine.
+- **Settings.** `appsInApplications` and `appsInOpenWith` in `config.json`, both off by
+  default (since 2026-12-16). Before, every running virtual machine registered its apps
+  for Open With, and launchers in Applications were created with a button.
+  `ProgramStore.syncLaunchers` brings the launchers in line with the settings: when a
+  switch changes, when the list of programs arrives in the process of the virtual
+  machine, and for every virtual machine when the manager starts. With `appsInOpenWith`
+  on, the launchers stay after the virtual machine stops. With it off, a launcher in the
+  virtual machine's folder carries no types, stands for an app opened by the manager and
+  is removed at the end of the virtual machine; the launcher of an app that is open at
+  the moment of the change keeps its types until then. Switching `appsInApplications` off
+  removes all launchers of the virtual machine from `~/Applications/Topwork`, including
+  those added one by one. Moving a virtual machine to the Trash does the same.
+  Checked on 26.04 with `NSWorkspace.urlsForApplications(toOpen:)`: the text editor is
+  listed for a text file with the setting on and the virtual machine stopped, the file
+  opens after a start of the virtual machine, and the app is absent with the setting off.
 - **Opening files.** A file inside a shared folder is opened in place through its guest
   path, so saving writes to the Mac. Any other file is copied to `~/Topwork` in the guest
   and the copy is opened; changes saved there stay in the guest. Folders outside shared
@@ -1632,7 +1641,7 @@ command-line switches, request verbs, signals and environment variables.
 | `--send <name> <file or folder>…` | Copies files into the Downloads folder of a running machine |
 | `--programs-setup <vm>` | Runs Set Up Apps |
 | `--apps <vm> <verb> …` | Sends a request to the VM helper (next table) |
-| `--apps <vm> launchers` | Creates all launchers in `~/Applications/Topwork` |
+| `--apps <vm> applications on\|off`, `--apps <vm> openwith on\|off` | Changes the setting and makes or removes the launchers |
 | `--apps <vm> start <program name>` | Opens a program as a click in the manager does |
 | `--snapshot <manager\|new\|instance name> <png>` | Renders a view of the manager to a picture |
 | `--convert-qcow2 <image> <raw>` | Runs the image converter |

@@ -570,7 +570,7 @@ private struct VMDetail: View {
             if USBSupport.isAvailableInThisBuild {
                 Section("USB") {
                     Toggle("USB pass-through (experimental)", isOn: binding(\.usbPassthrough))
-                    Text("Adds a USB menu to the virtual machine, used to hand a USB device of the Mac to Ubuntu. This function has not been tested with a device. Changes apply the next time the virtual machine starts.")
+                    Text("Adds a USB menu to the virtual machine, used to hand a USB device of the Mac to Ubuntu. A connected device is assigned in the menu bar of the Mac, under Virtual Machine Accessories, with Use with Topwork VM. Tested with a USB drive. Webcams, audio devices and some game controllers are not supported by macOS. Changes apply the next time the virtual machine starts.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

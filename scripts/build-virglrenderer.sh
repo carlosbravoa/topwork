@@ -40,7 +40,12 @@ if [ ! -d "$src" ]; then
 fi
 
 rm -rf "$src/build" "$prefix"
+# The app runs on macOS 14 and later. The error on functions newer than the target makes the
+# configure checks leave them out (pipe2, added in macOS 27) and stops the build on any other.
+MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET
 meson setup "$src/build" "$src" --buildtype=release -Ddefault_library=static -Dtests=false \
+    -Dc_args=-Werror=unguarded-availability-new -Dcpp_args=-Werror=unguarded-availability-new \
     -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread \
     --prefix="$prefix" >/dev/null
 meson compile -C "$src/build" >/dev/null

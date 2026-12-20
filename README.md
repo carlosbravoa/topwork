@@ -26,7 +26,7 @@ Files. The Dock icons of Linux apps are marked with a penguin badge.*
 | Item | Requirement |
 | --- | --- |
 | Mac | Apple Silicon |
-| macOS | 27 for GPU acceleration and for Linux apps as Mac windows |
+| macOS | 14 or later; 27 for GPU acceleration and for Linux apps as Mac windows |
 | Guest | Ubuntu 24.04 LTS or 26.04 LTS (arm64), installed by Topwork |
 | Network | Internet access for the first virtual machine of each Ubuntu release |
 

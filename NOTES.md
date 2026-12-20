@@ -450,7 +450,10 @@ that Apple's OpenGL requires, the OpenGL level offered, test results and known f
 
 - virglrenderer is built from its main branch (commit 7b0f9d6) with Venus by
   `scripts/build-virglrenderer.sh`, with the patches in `patches/`, and is linked
-  statically. `Sources/CVirgl` is a C layer around it; the command handling follows
+  statically. It is built for macOS 14, the minimum version of the app; a function newer
+  than that stops its build. `make build` ends with `scripts/check-minimum-macos.sh`, which
+  fails when any binary of the app needs a C function newer than macOS 14 at launch.
+  `Sources/CVirgl` is a C layer around it; the command handling follows
   `virtio-gpu-virgl.c` of QEMU.
 - virglrenderer runs on Apple's OpenGL 4.1 core profile, which is a layer over Metal. CGL
   contexts are supplied through its callbacks. ANGLE and host Mesa are unused.

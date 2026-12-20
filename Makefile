@@ -89,6 +89,7 @@ build: $(VIRGL)
 		$(SIGN) --entitlements Resources/entitlements.plist $(HELPER); \
 	fi
 	$(SIGN) --entitlements Resources/entitlements.plist $(APP)
+	scripts/check-minimum-macos.sh $(APP)
 
 # Opens the manager window.
 open: build
